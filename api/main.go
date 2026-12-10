@@ -33,6 +33,7 @@ type Config struct {
 	CookieSecure       bool
 	GoogleClientID     string
 	GoogleClientSecret string
+	GoogleIssuer       string // OpenID Connect issuer; always Google's outside tests
 	DevVoterLogin      bool // local only: sign in a test voter without Google
 	UploadDir          string
 	FilesBaseURL       string // URL prefix for uploaded files
@@ -84,6 +85,7 @@ func loadConfig() Config {
 		CookieSecure:       env("COOKIE_SECURE", map[bool]string{true: "true", false: "false"}[production]) == "true",
 		GoogleClientID:     env("GOOGLE_CLIENT_ID", ""),
 		GoogleClientSecret: env("GOOGLE_CLIENT_SECRET", ""),
+		GoogleIssuer:       googleIssuer,
 		DevVoterLogin:      !production && env("DEV_VOTER_LOGIN", "false") == "true",
 		UploadDir:          env("UPLOAD_DIR", "./uploads"),
 		FilesBaseURL:       strings.TrimRight(env("FILES_BASE_URL", "/api/v1/files"), "/"),
@@ -100,6 +102,7 @@ type App struct {
 	db      *pgxpool.Pool
 	limiter *rateLimiter
 	images  *imagePipeline
+	oidc    oidcCache
 }
 
 func main() {
@@ -222,6 +225,7 @@ func (a *App) cleanupLoop(ctx context.Context) {
 			return
 		case <-t.C:
 			_, _ = a.db.Exec(ctx, `DELETE FROM sessions WHERE expires_at < now()`)
+			_, _ = a.db.Exec(ctx, `DELETE FROM oauth_states WHERE expires_at < now()`)
 			_, _ = a.db.Exec(ctx, `DELETE FROM password_tokens WHERE expires_at < now() - interval '7 days'`)
 			a.limiter.sweep()
 		}

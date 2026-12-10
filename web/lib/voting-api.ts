@@ -68,7 +68,7 @@ export const votingAPI = {
   categories: (slug?: string) => json<{ items: VotingCategory[] }>(`/public/voting/categories${pageQuery(slug)}`, { cache: "no-store" }).then((x) => x.items),
   nominees: (category: string) => json<{ items: VotingNominee[] }>(`/public/voting/nominees?category_id=${encodeURIComponent(category)}`, { cache: "no-store" }).then((x) => x.items),
   tallies: (edition: string) => json<VoteTally>(`/editions/${encodeURIComponent(edition)}/public/tallies`, { cache: "no-store" }),
-  me: () => json<{ id: string; email: string }>("/auth/voter/me", { credentials: "include", cache: "no-store" }),
+  me: () => json<{ id: string; email: string; name?: string | null; picture_url?: string | null }>("/auth/voter/me", { credentials: "include", cache: "no-store" }),
   eligibility: (category: string) => json<Eligibility>(`/voter/voting/eligibility?category_id=${encodeURIComponent(category)}`, { credentials: "include", cache: "no-store" }),
   async cast(category: string, nominee: string, idempotencyKey: string) {
     const csrf = await json<{ csrf_token: string }>("/auth/voter/csrf", { credentials: "include", cache: "no-store" });

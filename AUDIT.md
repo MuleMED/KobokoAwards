@@ -1,6 +1,16 @@
 # KEA production audit
 
-Phase 1 (audit only). Started 10 December 2026. Nothing in this file is marked fixed yet: every finding below is **Open** until a later phase fixes and tests it.
+Started 10 December 2026. A finding is **Open** until a phase fixes it *and* a test proves it; the status line under each finding says which.
+
+## Progress
+
+| Phase | Findings closed | Evidence |
+|---|---|---|
+| 1. Audit | (this file) | Measurements in section 2 |
+| 0. Safety net | C1 | `git log`: baseline commit `65e6999` |
+| 2. Google sign-in | C2, H2, L4 | `api/google_test.go` (7 tests, 23 with subtests), Playwright sign-in messages test; all Go tests, 31 Playwright tests and lint pass |
+
+**Decisions taken:** keep Go + pgx (approved 10 December 2026). Still open: whether a scheduled page opens by itself (H1), the admin permission table (M4), and whether judges are needed.
 
 ## 1. What the repository actually is
 
@@ -36,6 +46,7 @@ Severity: **CRITICAL** = can produce wrong results, lose votes, or take the plat
 - *Impact:* there is no history, no way to review a change, and no way to roll back a bad deploy. Every later phase depends on small, reviewable, revertible changes.
 - *Fix:* `git init`, a `.gitignore` check that `.env` files and `uploads/` stay out, and a first commit before any hardening.
 - *Verify:* `git log` shows the baseline; `git status` is clean; `git ls-files` contains no `.env` file.
+- **Status: Fixed and verified.** Repository initialised on `main`, baseline commit `65e6999`. `.gitignore` excludes every `.env` and `.env.local` (only the three `.example` files are tracked), `uploads/`, `node_modules`, build output and `.claude/settings.local.json`. No remote and no CI yet (M11).
 
 **C2. Voters are identified by email, not by Google's `sub`.**
 - *Where:* `api/voter.go` `signInVoter`: `INSERT … ON CONFLICT (email) DO UPDATE SET google_sub = coalesce(voters.google_sub, EXCLUDED.google_sub)`. Schema: `voters.email UNIQUE`, `google_sub` nullable.
@@ -44,6 +55,16 @@ Severity: **CRITICAL** = can produce wrong results, lose votes, or take the plat
   - A voter whose Google email changes gets a new row; the insert then collides with the existing `google_sub` unique index, which `ON CONFLICT (email)` does not handle. The result is a **500 error** and the voter cannot sign in.
 - *Fix:* migrate to `google_sub` as the identity key (`NOT NULL` for Google voters, unique). Keep email as an updatable attribute and never merge on email alone. Add `email_verified`, `name`, `picture_url` and `last_login_at`.
 - *Verify:* Go tests for: same sub with a new email → same voter; new sub with an old email → a different voter; repeat login → no duplicate row.
+- **Status: Fixed and verified.**
+  - Migration `006_voter_google_identity.sql`:
+    - `google_sub` is `NOT NULL UNIQUE` and is the only lookup key;
+    - email is no longer unique (indexed for admin search);
+    - new columns `email_verified`, `name`, `picture_url`, `last_login_at`.
+  - Rows without a sub:
+    - the local test voter became `dev-voter`;
+    - any other row becomes `legacy-no-sub:<id>`. It keeps its votes and cooldowns but can never be signed into, because nothing safely links it to a Google account.
+  - Applied to the local `kea` database: 1 voter (the dev voter) kept its id and its 1 vote.
+  - Test: `TestGoogleIdentityIsTheSubNotTheEmail`.
 
 **C3. Live results will overload the database at modest readership.**
 - *Where:* `api/public.go` `tallyStream`: every connected browser re-runs `tallySQL` every 5 seconds. `tallySQL` counts every vote of the vote page by joining `votes` each time. The admin results page uses the same query.
@@ -100,6 +121,23 @@ Severity: **CRITICAL** = can produce wrong results, lose votes, or take the plat
   - When Google is not configured in production, "Continue with Google" silently redirects back.
 - *Fix:* use a maintained OIDC library (`github.com/coreos/go-oidc/v3` with `golang.org/x/oauth2`) for discovery, JWKS signature checks, issuer, audience, expiry, `iat` and nonce. Add PKCE (S256), scope `openid email profile`, explicit error codes back to `/vote?signin_error=…`, and a regenerated session after sign-in. There is no OTP or extra step; the current flow already has none and will not gain one.
 - *Verify:* Go tests against a local fake OIDC provider (signed JWTs): good token, wrong audience, wrong issuer, expired, bad nonce, unverified email, replayed code, cancelled login.
+- **Status: Fixed and verified** (against a fake provider; see "Requires external configuration" below).
+  - `api/google.go` uses `go-oidc` v3.22 and `x/oauth2` v0.38:
+    - discovery and Google's published keys (refreshed by the library);
+    - signature, issuer, audience and expiry checked by the library;
+    - nonce, issue time (±5 min, at most 15 min old) and `sub` checked by KEA.
+  - PKCE S256; scope `openid email profile`; `prompt=select_account`.
+  - The PKCE verifier and nonce are stored server-side in `oauth_states`. Only the state goes in an HttpOnly cookie. The row is deleted as it is read, so each code is exchanged at most once.
+  - Errors come back to the vote page as `?signin=` with one of: `cancelled`, `expired`, `failed`, `unverified`, `blocked`, `unavailable`. A Google 5xx or timeout counts as `unavailable`; a refused code counts as `failed`. A failed discovery is cached for 10 s, so an outage does not stack up requests.
+  - The vote page explains each reason and hides it once the voter is signed in. There is still no OTP, email code or form.
+  - Tests:
+    - `TestGoogleSignInHappyPath`;
+    - `TestGoogleSignInRejectsBadTokens`: 9 cases, among them a forged signature and a missing email;
+    - `TestGoogleCallbackStatePKCEAndReplays`: PKCE mismatch, forged state, login CSRF, expiry, duplicate callback (one exchange only), cancel, open redirect;
+    - `TestGoogleUnavailableAndBlocked`;
+    - `TestGoogleNotConfigured`;
+    - Playwright: "a failed or cancelled Google sign-in explains itself".
+  - **Requires external configuration:** a Google Cloud OAuth client (Web application) with the redirect URI `{API_PUBLIC_URL}/auth/voter/google/callback`, and `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` set. The real Google flow has not been run, because no credentials are configured here.
 
 **H3. Rate limiting can be bypassed, and it would block legitimate voters.**
 - *Where:* `api/httpx.go` `clientIP`, `rateLimiter`.
@@ -258,6 +296,8 @@ Severity: **CRITICAL** = can produce wrong results, lose votes, or take the plat
 - **L2.** `defaultEditionSQL` is re-run once per row in `/public/editions`. That is cheap at today's sizes; compute it once.
 - **L3.** `readJSON` detects an empty body by comparing the error text with `"EOF"`; use `errors.Is(err, io.EOF)`.
 - **L4.** Voter sessions last 30 days with no rotation. That suits returning voters; rotate the token on each sign-in (already a new token) and on privilege changes.
+  - **Status: Fixed and verified.** Each sign-in now deletes the session token the browser arrived with before issuing a new one, which protects against session fixation. Blocking a voter already ends their sessions. Logout needs CSRF and deletes the session row.
+  - Test: `TestVoterSessionRotationLogoutAndExpiry`, which also covers expired sessions and a request with no session.
 
 ## 4. Checked and sound
 

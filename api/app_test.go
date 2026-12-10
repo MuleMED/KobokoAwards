@@ -57,7 +57,7 @@ func newTestApp(t *testing.T) (*App, *httptest.Server) {
 	if err := migrate(ctx, db); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(ctx, `TRUNCATE admins, voters, sessions, password_tokens, editions, uploads, gallery_items, audit_log RESTART IDENTITY CASCADE`); err != nil {
+	if _, err := db.Exec(ctx, `TRUNCATE admins, voters, sessions, oauth_states, password_tokens, editions, uploads, gallery_items, audit_log RESTART IDENTITY CASCADE`); err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()

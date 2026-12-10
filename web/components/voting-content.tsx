@@ -325,7 +325,15 @@ export function VotingPageContent({ slug }: { slug?: string }) {
     castVote.mutate(selection);
   };
   const filterName = filter === "all" ? "Categories" : list.find((category) => category.id === filter)?.name ?? "Categories";
-  const signInFailed: Record<string, string> = { failed: "Google sign-in did not complete. Please try again.", unverified: "Your Google email address must be verified before you can vote.", blocked: "This voter account cannot vote.", unavailable: "Google voter sign-in is not available right now." };
+  // The API sends the browser back with ?signin=<reason> when Google sign-in does not finish.
+  const signInFailed: Record<string, string> = {
+    cancelled: "Sign-in was cancelled. Choose Sign in whenever you are ready to vote.",
+    expired: "That sign-in took too long or was already used. Please sign in again.",
+    failed: "Google sign-in did not complete. Please try again.",
+    unverified: "Your Google email address must be verified before you can vote.",
+    blocked: "This voter account cannot vote.",
+    unavailable: "Google sign-in is not available right now. Please try again in a few minutes.",
+  };
 
   const statusLine = state === "scheduled" ? (data.voting_opens_at_utc ? `Opens ${eatDate(data.voting_opens_at_utc)}` : "Opening date to be announced") : (data.voting_closes_at_utc ? `Closes ${eatDate(data.voting_closes_at_utc)}` : "Closing date to be announced");
   const bannerText = state === "open" ? (data.voting_closes_at_utc ? `Voting is open until ${eatDate(data.voting_closes_at_utc)}. Vote once in each category every 24 hours.` : "Voting is open. Vote once in each category every 24 hours.")
@@ -370,7 +378,7 @@ export function VotingPageContent({ slug }: { slug?: string }) {
         </p>
       </section>
 
-      {signinError && signInFailed[signinError] && <StatePanel kind="error">{signInFailed[signinError]}</StatePanel>}
+      {signinError && !signedIn && signInFailed[signinError] && <StatePanel kind={signinError === "cancelled" ? "info" : "error"}>{signInFailed[signinError]}</StatePanel>}
 
       {list.length > 0 && <div className="kv-search">
         <label className="kv-search-field"><Icon name="search" /><span className="sr-only">Find a nominee</span><input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Find a nominee" /></label>

@@ -4,14 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 )
-
-const oauthCookie = "kea_oauth"
 
 func (a *App) voterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/auth/voter/csrf", a.csrfToken)
@@ -23,7 +20,7 @@ func (a *App) voterRoutes(mux *http.ServeMux) {
 			writeError(w, 401, "unauthorized", "Sign in to vote.")
 			return
 		}
-		out, err := a.one(r.Context(), `SELECT json_build_object('id', id, 'email', email) FROM voters WHERE id = $1`, id)
+		out, err := a.one(r.Context(), `SELECT json_build_object('id', id, 'email', email, 'name', name, 'picture_url', picture_url) FROM voters WHERE id = $1`, id)
 		if err != nil {
 			fail(w, r, err)
 			return
@@ -165,119 +162,3 @@ func (a *App) castVote(w http.ResponseWriter, r *http.Request, voter string) {
 	reply(201, id, at)
 }
 
-// ---------- Google sign-in ----------
-
-// safeReturn keeps the post-sign-in redirect on this website.
-func safeReturn(path string) string {
-	if !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") || strings.Contains(path, "\\") {
-		return "/vote"
-	}
-	return path
-}
-
-func (a *App) googleStart(w http.ResponseWriter, r *http.Request) {
-	back := safeReturn(r.URL.Query().Get("return"))
-	if a.cfg.GoogleClientID == "" || a.cfg.GoogleClientSecret == "" {
-		if !a.cfg.DevVoterLogin {
-			http.Redirect(w, r, a.cfg.SiteURL+back, http.StatusFound)
-			return
-		}
-		// Local development only (DEV_VOTER_LOGIN=true, never in production): a test voter.
-		if err := a.signInVoter(r.Context(), w, "dev.voter@example.invalid", ""); err != nil {
-			fail(w, r, err)
-			return
-		}
-		http.Redirect(w, r, a.cfg.SiteURL+back, http.StatusFound)
-		return
-	}
-	state := randomToken()
-	a.setCookie(w, oauthCookie, state+"|"+url.QueryEscape(back), 10*time.Minute, true)
-	q := url.Values{
-		"client_id":     {a.cfg.GoogleClientID},
-		"redirect_uri":  {a.cfg.APIPublicURL + "/auth/voter/google/callback"},
-		"response_type": {"code"},
-		"scope":         {"openid email"},
-		"state":         {state},
-		"prompt":        {"select_account"},
-	}
-	http.Redirect(w, r, "https://accounts.google.com/o/oauth2/v2/auth?"+q.Encode(), http.StatusFound)
-}
-
-func (a *App) googleCallback(w http.ResponseWriter, r *http.Request) {
-	c, err := r.Cookie(oauthCookie)
-	a.setCookie(w, oauthCookie, "", -1, true)
-	if err != nil {
-		http.Redirect(w, r, a.cfg.SiteURL+"/vote", http.StatusFound)
-		return
-	}
-	state, back, _ := strings.Cut(c.Value, "|")
-	back, _ = url.QueryUnescape(back)
-	back = safeReturn(back)
-	if r.URL.Query().Get("state") != state || r.URL.Query().Get("code") == "" {
-		http.Redirect(w, r, a.cfg.SiteURL+back, http.StatusFound)
-		return
-	}
-	email, sub, err := a.googleIdentity(r.Context(), r.URL.Query().Get("code"))
-	if err != nil {
-		http.Redirect(w, r, a.cfg.SiteURL+back, http.StatusFound)
-		return
-	}
-	if err := a.signInVoter(r.Context(), w, email, sub); err != nil {
-		fail(w, r, err)
-		return
-	}
-	http.Redirect(w, r, a.cfg.SiteURL+back, http.StatusFound)
-}
-
-// googleIdentity exchanges the code and reads the verified email from Google over TLS.
-func (a *App) googleIdentity(ctx context.Context, code string) (email, sub string, err error) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	form := url.Values{
-		"code": {code}, "client_id": {a.cfg.GoogleClientID}, "client_secret": {a.cfg.GoogleClientSecret},
-		"redirect_uri": {a.cfg.APIPublicURL + "/auth/voter/google/callback"}, "grant_type": {"authorization_code"},
-	}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://oauth2.googleapis.com/token", strings.NewReader(form.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return "", "", err
-	}
-	defer res.Body.Close()
-	var tok struct {
-		AccessToken string `json:"access_token"`
-	}
-	if err := json.NewDecoder(res.Body).Decode(&tok); err != nil || tok.AccessToken == "" {
-		return "", "", errFailed("google token exchange failed")
-	}
-	req, _ = http.NewRequestWithContext(ctx, http.MethodGet, "https://openidconnect.googleapis.com/v1/userinfo", nil)
-	req.Header.Set("Authorization", "Bearer "+tok.AccessToken)
-	res2, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return "", "", err
-	}
-	defer res2.Body.Close()
-	var info struct {
-		Sub           string `json:"sub"`
-		Email         string `json:"email"`
-		EmailVerified bool   `json:"email_verified"`
-	}
-	if err := json.NewDecoder(res2.Body).Decode(&info); err != nil || info.Email == "" || !info.EmailVerified {
-		return "", "", errFailed("google account has no verified email")
-	}
-	return strings.ToLower(info.Email), info.Sub, nil
-}
-
-type errFailed string
-
-func (e errFailed) Error() string { return string(e) }
-
-func (a *App) signInVoter(ctx context.Context, w http.ResponseWriter, email, sub string) error {
-	var id string
-	err := a.db.QueryRow(ctx, `INSERT INTO voters (email, google_sub) VALUES ($1, $2)
-		ON CONFLICT (email) DO UPDATE SET google_sub = coalesce(voters.google_sub, EXCLUDED.google_sub) RETURNING id`, email, nullable(sub)).Scan(&id)
-	if err != nil {
-		return err
-	}
-	return a.startSession(ctx, w, "voter", id)
-}

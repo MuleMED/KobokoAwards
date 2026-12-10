@@ -34,11 +34,20 @@ On first start the API creates the one **Super Admin** from `KEA_SUPERADMIN_EMAI
 | `main.go` | Settings, database pool, migrations, first Super Admin |
 | `httpx.go` | JSON helpers, sessions, CSRF (double-submit cookie), rate limits, security headers |
 | `public.go` | Website content, vote pages, tallies (and the live SSE stream), forms |
-| `voter.go` | Google sign-in, eligibility, casting votes |
+| `google.go` | Voter sign-in with Google (OpenID Connect) |
+| `voter.go` | Voter session, eligibility, casting votes |
 | `admin.go` | Everything under `/admin` and `/auth/admin` |
 | `files.go` | Image uploads, email, routes |
 | `migrations/` | The schema, applied in order on start |
 
+- **Voter sign-in.**
+  - Google only, through OpenID Connect with PKCE and a nonce, using `go-oidc`. No OTP, email code or form.
+  - The ID token's signature, issuer, audience, expiry, issue time and nonce are verified.
+  - A voter **is** their Google `sub`. Email, name and photo are refreshed at each sign-in, and accounts are never merged by email.
+  - Each sign-in rotates the session.
+  - Failures return to the vote page as `?signin=cancelled|expired|failed|unverified|blocked|unavailable`.
+  - Set up: in Google Cloud, create an OAuth client (Web application) with the redirect URI `{API_PUBLIC_URL}/auth/voter/google/callback`, then set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
+  - Admin sign-in (email and password) is separate and unchanged.
 - **Voting rules.** The backend alone enforces one vote per voter, per category, per rolling 24 hours. Each vote runs in a transaction that locks that voter and category, so double clicks cannot both count. Replaying an `Idempotency-Key` returns the first vote. Voting closes by itself at the closing time.
 - **Security.**
   - Sessions are random tokens in HttpOnly, SameSite=Lax cookies; only their SHA-256 is stored.

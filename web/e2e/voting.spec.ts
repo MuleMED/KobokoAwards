@@ -118,6 +118,22 @@ test("signed-out voters are sent through Google before the vote is submitted", a
   await expect(page.getByRole("button", { name: "Continue with Google" })).toBeVisible();
 });
 
+test("a failed or cancelled Google sign-in explains itself, without any code step", async ({ page }) => {
+  await mockVoting(page, "open", false);
+  await page.goto("/vote?signin=cancelled");
+  await expect(page.getByRole("status").filter({ hasText: "Sign-in was cancelled" })).toBeVisible();
+  await page.goto("/vote?signin=expired");
+  await expect(page.getByRole("alert").filter({ hasText: "took too long or was already used" })).toBeVisible();
+  await page.goto("/vote?signin=unverified");
+  await expect(page.getByRole("alert").filter({ hasText: "must be verified" })).toBeVisible();
+  await expect(page.getByText(/one-time code|verification code|OTP/i)).toHaveCount(0);
+  // Once signed in, an old reason left in the address is not shown.
+  await mockVoting(page, "open", true);
+  await page.goto("/vote?signin=failed");
+  await expect(page.getByText("Signed in with Google")).toBeVisible();
+  await expect(page.getByText("Google sign-in did not complete")).toHaveCount(0);
+});
+
 test("closed voting keeps its links but labels them closed", async ({ page }) => {
   await mockVoting(page, "closed", false);
   await page.goto("/");
