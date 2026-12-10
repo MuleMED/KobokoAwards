@@ -1,0 +1,119 @@
+{
+  "/public/editions/01a25b89-a2c8-7064-82c4-143d710f38e7/faqs": {
+    "items": [
+      {
+        "question": "How do I vote?",
+        "answer": "Open the Vote page, sign in with your Google account, choose a category, select one nominee and press Submit vote. You will be asked to confirm before your vote is recorded.",
+        "display_order": 0
+      },
+      {
+        "question": "How many times can I vote?",
+        "answer": "You can vote once in each category every 24 hours while voting is open. The 24 hours are counted separately for each category.",
+        "display_order": 1
+      },
+      {
+        "question": "Is voting free?",
+        "answer": "Yes. Voting is always free. Nobody is allowed to charge you to vote or sell votes.",
+        "display_order": 2
+      },
+      {
+        "question": "Why do I need a Google account?",
+        "answer": "Google sign-in confirms that each vote comes from a real person with a verified email address. We receive only your email address and Google account identifier, never your password.",
+        "display_order": 3
+      },
+      {
+        "question": "Can I change my vote?",
+        "answer": "No. Once you confirm a vote it cannot be changed. You can vote again in the same category after 24 hours.",
+        "display_order": 4
+      },
+      {
+        "question": "How are the winners decided?",
+        "answer": "Only valid votes count. When voting closes the counts are frozen, KEA staff review the results, and an Administrator confirms and publishes the winners on this website.",
+        "display_order": 5
+      },
+      {
+        "question": "How do I stay updated?",
+        "answer": "Follow the Koboko Entertainment Awards channel on WhatsApp for announcements, reminders and results.",
+        "display_order": 6
+      }
+    ],
+    "total": 7,
+    "limit": 100,
+    "offset": 0
+  },
+  "/public/editions/01a25b89-a2c8-7064-82c4-143d710f38e7/content": {
+    "items": [],
+    "total": 0,
+    "limit": 100,
+    "offset": 0
+  },
+  "/public/content": {
+    "items": [
+      {
+        "edition_id": null,
+        "content_key": "public.events",
+        "title": "Events & schedule",
+        "body": {
+          "body": null,
+          "intro": "Confirmed dates, venues and ticket information for the Koboko Entertainment Awards 2026 will be published here as soon as they are announced. Follow the KEA WhatsApp channel to hear first.",
+          "items": [
+            {
+              "title": "Nominations and public voting",
+              "description": "Vote for your favourites on this website. You can vote once in each category every 24 hours while voting is open. The voting page always shows the current closing time in East Africa Time."
+            },
+            {
+              "title": "Koboko Entertainment Awards 2026",
+              "description": "Koboko's biggest night in entertainment, celebrating music, film, comedy, fashion and dance. The date, venue and ticket details will be announced by KEA."
+            }
+          ]
+        }
+      },
+      {
+        "edition_id": null,
+        "content_key": "public.gallery",
+        "title": "Gallery",
+        "body": {
+          "body": null,
+          "intro": "Moments from the stage, the crowd and the people behind Koboko's music, film, comedy, fashion and dance.",
+          "items": [
+            {
+              "title": "On stage",
+              "alt_text": "Performers on the Koboko Entertainment Awards stage",
+              "image_url": "/awards-stage.jpg",
+              "description": "Performers lighting up the KEA stage."
+            },
+            {
+              "title": "The crowd",
+              "alt_text": "Audience at the Koboko Entertainment Awards",
+              "image_url": "/awards-audience.jpg",
+              "description": "Fans who make Koboko's biggest night in entertainment."
+            }
+          ]
+        }
+      },
+      {
+        "edition_id": null,
+        "content_key": "public.privacy",
+        "title": "Privacy notice",
+        "body": {
+          "body": "This notice explains how the Koboko Entertainment Awards (KEA) collects, uses and protects personal data on this website. We handle personal data in line with the Data Protection and Privacy Act, 2019 of Uganda and the Data Protection and Privacy Regulations, 2021.\n\n## Who is responsible\nKEA is responsible for the personal data collected through this website. You can reach us about privacy using the details on our Contact page.\n\n## What we collect\nWhen you vote:\n- your verified email address and the account identifier that Google shares when you sign in. We ask Google only for your email address and do not receive your Google password, name, photo or contacts;\n- your votes: the category, the nominee and the time;\n- scrambled (hashed) versions of your network address and browser details, used only to detect abuse. They cannot be turned back into your address.\n\nWhen you apply for membership:\n- the details you enter in the form, such as your name, email address, phone number, creative category, short biography and social media links.\n\nWhen KEA staff use the admin area:\n- their account details, sign-in records and the actions they take, which are kept in an audit log.\n\n## How we use it\n- to let you sign in and vote, and to apply the one vote per category every 24 hours rule;\n- to count votes and publish results;\n- to detect and review fraud, abuse and unusual voting activity;\n- to review membership requests and contact applicants;\n- to keep the website secure and to keep a record of staff actions.\n\nWe do not sell personal data, use it for advertising, or share it with nominees or sponsors. Public vote counts never show who voted.\n\n## Lawful basis\nWe process personal data with your consent, which you give when you sign in to vote or send a membership request, and where it is necessary to run fair and secure awards. You can withdraw consent at any time, but votes already cast remain part of the official record.\n\n## Who can see it\n- Only KEA Administrators and Coordinators can see voter email addresses, and every time they view them the access is recorded.\n- Membership requests are seen only by the KEA staff who review them.\n- Google provides the sign-in service and handles your sign-in under its own privacy policy.\n- Our hosting and backup providers store data on our behalf and may not use it for anything else.\n\nWhere data is stored or processed outside Uganda, for example by Google during sign-in, we do so only where it is protected to the standard the Act requires.\n\n## How long we keep it\n- Sign-in sessions end after 24 hours.\n- Scrambled network and browser details are deleted automatically after 30 days.\n- Votes are kept permanently as the official record of the awards. Invalid votes are marked, not deleted.\n- Membership requests are kept while they are reviewed and while you are a member, unless you ask us to delete them.\n- Staff audit records are kept to protect the integrity of the awards.\n\n## Cookies\nWe use only the cookies the website needs to work: a cookie that keeps you signed in, a security cookie that protects forms from misuse, and a short-lived cookie used during Google sign-in. We do not use advertising or tracking cookies.\n\n## Security\nData is sent over encrypted connections. Sign-in tokens are stored in scrambled form, staff passwords are never stored in readable form, administrators can protect their accounts with two-step verification, access is limited by role, and backups are encrypted. If a data breach puts your data at risk, we will inform the Personal Data Protection Office and, where required, the people affected.\n\n## Your rights\nUnder the Data Protection and Privacy Act, 2019 you have the right to:\n- be told what personal data we hold about you and get a copy of it;\n- ask us to correct data that is wrong or incomplete;\n- ask us to delete data we no longer need or have no right to keep;\n- object to the processing of your data;\n- withdraw your consent.\n\nTo use these rights, contact us using the details on our Contact page. We may ask you to confirm your identity first. Because votes are the permanent record of the awards, we cannot remove or change a vote once it is cast, but we can tell you what we hold.\n\n## Children\nIf you are under 18, please use the website only with the permission of a parent or guardian.\n\n## Complaints\nIf you are not happy with how we handle your data, please contact us first. You can also complain to the Personal Data Protection Office (PDPO) of Uganda.\n\n## Changes\nWe may update this notice. The latest version is always published on this page.",
+          "intro": null,
+          "items": []
+        }
+      },
+      {
+        "edition_id": null,
+        "content_key": "public.terms",
+        "title": "Terms of use",
+        "body": {
+          "body": "These terms apply to everyone who uses the Koboko Entertainment Awards (KEA) website, including people who vote, apply for membership or contact us. By using the website you agree to them. If you do not agree, please do not use the website.\n\n## About this website\nThis website is the official nominations and voting platform for the Koboko Entertainment Awards 2026, Koboko's biggest night in entertainment across music, film, comedy, fashion and dance. It is run by the Koboko Entertainment Awards.\n\n## Who can vote\n- Voting is free. You never have to pay to vote, and nobody may sell votes or charge you to vote.\n- You need a Google account with a verified email address. We use Google only to confirm that each vote comes from a real person.\n- Use only your own account. Each person may use one Google account to vote.\n- If you are under 18, please vote only with the permission of a parent or guardian.\n\n## Voting rules\n- You may cast one vote in each category every 24 hours while voting is open.\n- The 24 hours are counted separately for each category, from the moment your vote is recorded.\n- A vote cannot be changed or withdrawn after you confirm it.\n- Voting may be paused at any time, for example to investigate a problem. Your 24-hour wait in each category continues during a pause.\n- Votes can only be cast between the opening and closing times shown on the voting page, in East Africa Time (EAT).\n\n## Fair play\nYou must not:\n- use more than one Google account, fake accounts or other people's accounts to vote;\n- use bots, scripts, automated tools or paid services to cast or influence votes;\n- offer or accept money, gifts or favours in exchange for votes;\n- try to break, overload or get around the website's security or voting limits;\n- pretend to be KEA, a nominee or another person.\n\nKEA reviews unusual voting activity. A vote that breaks these rules may be marked invalid, with the reason recorded, and will no longer count. Accounts involved may be blocked from voting. Votes are never deleted, so every decision can be checked later.\n\n## Results\n- Public vote counts shown during voting are provisional and include valid votes only.\n- When voting closes, the final counts are frozen.\n- Winners are not announced automatically. KEA staff review the results, an Administrator confirms them, and an Administrator then publishes them on this website.\n- KEA's decision on results, after review, is final.\n\n## Nominees and content\nNominees are confirmed by KEA. Photos, logos and text on this website belong to KEA or to the people and organisations who provided them, and may not be copied or reused without permission. Nominees and partners who send material confirm that they have the right to share it.\n\n## Membership requests\nWhen you apply for membership, the details you give must be true and your own. KEA may accept or decline a request and will contact you using the details you provide.\n\n## Availability and changes\nWe work to keep the website available and accurate, but it may sometimes be unavailable, for example during maintenance. We may update these terms. The latest version is always published on this page, and continuing to use the website means you accept it.\n\n## Law\nThese terms are governed by the laws of the Republic of Uganda.\n\n## Contact\nFor questions about these terms, contact KEA using the details on our Contact page.",
+          "intro": null,
+          "items": []
+        }
+      }
+    ],
+    "total": 4,
+    "limit": 100,
+    "offset": 0
+  }
+}

@@ -1,0 +1,67 @@
+# KEA: PostgreSQL + Go API + Next.js website/admin.
+#   cp .env.docker.example .env   # then fill in the values
+#   docker compose up -d --build
+# Website: http://localhost:3100   Admin: http://localhost:3100/admin
+name: kea
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: kea
+      POSTGRES_USER: kea
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kea -d kea"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  api:
+    build: ./api
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      ADDR: ":8080"
+      DATABASE_URL: postgres://kea:${POSTGRES_PASSWORD}@db:5432/kea?sslmode=disable
+      APP_ENV: ${APP_ENV:-production}
+      SITE_URL: ${SITE_URL:-http://localhost:3100}
+      API_PUBLIC_URL: ${SITE_URL:-http://localhost:3100}/api/v1
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      KEA_SUPERADMIN_EMAIL: ${KEA_SUPERADMIN_EMAIL:?set KEA_SUPERADMIN_EMAIL in .env}
+      KEA_SUPERADMIN_PASSWORD: ${KEA_SUPERADMIN_PASSWORD:?set KEA_SUPERADMIN_PASSWORD in .env}
+      KEA_SUPERADMIN_NAME: ${KEA_SUPERADMIN_NAME:-Super Admin}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      DEV_VOTER_LOGIN: ${DEV_VOTER_LOGIN:-false}
+      SMTP_ADDR: ${SMTP_ADDR:-}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+      UPLOAD_DIR: /data/uploads
+    volumes:
+      - uploads:/data/uploads
+    # Only the website talks to the API; publish it on localhost for debugging and the smoke test.
+    ports:
+      - "127.0.0.1:${API_PORT:-8080}:8080"
+
+  web:
+    build:
+      context: ./web
+      args:
+        NEXT_PUBLIC_SITE_URL: ${SITE_URL:-http://localhost:3100}
+        API_ORIGIN: http://api:8080
+    restart: unless-stopped
+    depends_on:
+      - api
+    ports:
+      - "${WEB_PORT:-3100}:3100"
+
+volumes:
+  db-data:
+  uploads:

@@ -1,0 +1,60 @@
+import type { Config } from "tailwindcss";
+
+// Admin console theme: design tokens from the KEA admin designs. Used only by app/admin/admin.css.
+const config: Config = {
+  content: ["./app/admin/**/*.{ts,tsx}", "./components/admin/**/*.{ts,tsx}"],
+  theme: {
+    extend: {
+      colors: {
+        primary: "#2B3350",
+        "on-primary": "#FFFFFF",
+        secondary: "#2450B8",
+        "on-secondary": "#FFFFFF",
+        surface: "#F5F6FA",
+        "on-surface": "#2B3350",
+        "surface-card": "#FFFFFF",
+        "surface-subtle": "#F1F3F9",
+        "on-surface-subtle": "#525970",
+        "surface-muted": "#E8EBF2",
+        outline: "#E2E5EE",
+        "outline-strong": "#CBD1E1",
+        "muted-text": "#5E667D",
+        "success-bg": "#DCFCE7",
+        "on-success-bg": "#15803D",
+        "danger-bg": "#FEE2E2",
+        "on-danger-bg": "#B91C1C",
+        "danger-solid": "#DC2626",
+        "on-danger-solid": "#FFFFFF",
+        "warning-bg": "#FEF3C7",
+        "on-warning-bg": "#92400E",
+        "info-bg": "#EFF6FF",
+        "on-info-bg": "#1D4ED8",
+        "chart-line": "#6B9BD2",
+        "festive-amber": "#E8A84A",
+        "on-festive-amber": "#1A120B",
+        "festive-pill": "#EAB44F",
+        "festive-card": "#FAF8F5",
+        "on-festive-card": "#1B1B1E",
+      },
+      borderRadius: { sm: "6px", DEFAULT: "10px", md: "12px", lg: "16px", xl: "24px", "2xl": "32px", full: "9999px" },
+      spacing: { "gutter-xs": "4px", "gutter-sm": "8px", "gutter-md": "16px", "gutter-lg": "24px", "gutter-xl": "32px", section: "48px" },
+      fontFamily: { sans: ["var(--font-poppins)", "sans-serif"] },
+      fontSize: {
+        "headline-lg": ["24px", { lineHeight: "32px", letterSpacing: "-0.25px", fontWeight: "700" }],
+        "headline-md": ["20px", { lineHeight: "28px", letterSpacing: "-0.15px", fontWeight: "700" }],
+        "headline-sm": ["16px", { lineHeight: "24px", fontWeight: "700" }],
+        "title-md": ["15px", { lineHeight: "22px", fontWeight: "600" }],
+        "label-lg": ["14px", { lineHeight: "20px", fontWeight: "500" }],
+        "label-md": ["13px", { lineHeight: "18px", fontWeight: "500" }],
+        "label-sm": ["12px", { lineHeight: "16px", letterSpacing: "0.1px", fontWeight: "500" }],
+        "body-md": ["14px", { lineHeight: "22px" }],
+        "body-sm": ["13px", { lineHeight: "19px" }],
+        caption: ["11px", { lineHeight: "16px", letterSpacing: "0.6px", fontWeight: "600" }],
+      },
+      transitionDuration: { "state-change": "120ms" },
+    },
+  },
+  plugins: [],
+};
+
+export default config;

@@ -1,0 +1,6 @@
+# Secrets and local settings: never commit
+.env
+**/.env
+**/.env.local
+.claude/settings.local.json
+.DS_Store

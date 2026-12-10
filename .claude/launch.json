@@ -1,0 +1,7 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    { "name": "kea-web", "runtimeExecutable": "npm", "runtimeArgs": ["--prefix", "web", "run", "dev"], "port": 3100 },
+    { "name": "kea-api", "runtimeExecutable": "go", "runtimeArgs": ["-C", "api", "run", "."], "port": 8080 }
+  ]
+}

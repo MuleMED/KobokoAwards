@@ -1,0 +1,55 @@
+# KEA API
+
+The backend for the KEA website and admin console in `../web`: Go (standard library HTTP server) and PostgreSQL.
+It implements `../web/API_CONTRACT.md` (website and voting) and `../web/ADMIN_API_CONTRACT.md` (admin) under `/api/v1`.
+
+## Run it locally
+```bash
+brew services start postgresql@16     # or any PostgreSQL 13+
+createdb kea
+cp .env.example .env                  # set KEA_SUPERADMIN_EMAIL / _PASSWORD (12+ characters)
+go run .                              # http://localhost:8080, migrations run on start
+```
+Then run the website (`cd ../web && npm run dev`). It forwards `/api/v1` to this API, so open http://localhost:3100 and http://localhost:3100/admin.
+
+On first start the API creates the one **Super Admin** from `KEA_SUPERADMIN_EMAIL` and `KEA_SUPERADMIN_PASSWORD`. A fresh database has **no vote pages**: the admin console asks you to create the first one.
+
+`scripts/smoke-test.sh` exercises the running API end to end and cleans up after itself.
+
+## Settings (`.env` or environment)
+| Variable | What |
+|---|---|
+| `DATABASE_URL` | PostgreSQL connection string |
+| `SITE_URL` | The website's address; sign-in redirects and emailed links point here |
+| `API_PUBLIC_URL` | Where browsers reach this API, normally `{SITE_URL}/api/v1` |
+| `APP_ENV` | `production` turns on secure cookies and disables `DEV_VOTER_LOGIN` |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google sign-in for voters. Authorised redirect URI: `{API_PUBLIC_URL}/auth/voter/google/callback` |
+| `DEV_VOTER_LOGIN` | Local only: "Continue with Google" signs in a test voter when Google is not configured |
+| `SMTP_ADDR`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | Email for password resets and admin invitations. Without `SMTP_ADDR` the email is printed in the API log |
+| `UPLOAD_DIR`, `FILES_BASE_URL` | Where uploaded images are stored, and the URL prefix they are served from (`/api/v1/files`) |
+
+## How it works
+| File | What |
+|---|---|
+| `main.go` | Settings, database pool, migrations, first Super Admin |
+| `httpx.go` | JSON helpers, sessions, CSRF (double-submit cookie), rate limits, security headers |
+| `public.go` | Website content, vote pages, tallies (and the live SSE stream), forms |
+| `voter.go` | Google sign-in, eligibility, casting votes |
+| `admin.go` | Everything under `/admin` and `/auth/admin` |
+| `files.go` | Image uploads, email, routes |
+| `migrations/` | The schema, applied in order on start |
+
+- **Voting rules.** The backend alone enforces one vote per voter, per category, per rolling 24 hours. Each vote runs in a transaction that locks that voter and category, so double clicks cannot both count. Replaying an `Idempotency-Key` returns the first vote. Voting closes by itself at the closing time.
+- **Security.**
+  - Sessions are random tokens in HttpOnly, SameSite=Lax cookies; only their SHA-256 is stored.
+  - Passwords use bcrypt.
+  - Every POST, PUT, PATCH and DELETE needs the `X-CSRF-Token` header to match the CSRF cookie.
+  - Sign-in, password reset, voting and the public forms are rate-limited per IP.
+  - Uploads must be real PNG, JPEG or WebP files up to 5 MB. They are re-encoded, which strips their metadata.
+  - Admin actions are written to `audit_log`.
+- **Not yet built.**
+  - "Publish changes" records the publish time, but the public pages show the live data rather than a published snapshot.
+  - FAQs and the editable pages (terms, privacy, events, gallery, rules) have tables and public endpoints, but no admin editor yet. Until there is one, the website shows its built-in defaults.
+
+## Deploy
+`docker build -t kea-api .` builds a small image. Run it with `DATABASE_URL`, `SITE_URL` and the Google settings, and with a volume on `/data` for uploads. Put it behind the website, which forwards `/api/v1` to it through `API_ORIGIN`, or behind your load balancer on the same domain.
