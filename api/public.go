@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/mail"
 	"strings"
@@ -203,41 +202,6 @@ func (a *App) publicTally(ctx context.Context, edition string) (json.RawMessage,
 		return a.one(ctx, `SELECT json_build_object('edition_id', id, 'frozen', edition_state(voting_state, voting_opens_at_utc, voting_closes_at_utc) = 'closed', 'results_published', false, 'items', '[]'::json) FROM editions WHERE id = $1`, edition)
 	}
 	return a.one(ctx, publicTallySQL, edition)
-}
-
-// tallyStream sends the tallies every 5 seconds as server-sent events.
-func (a *App) tallyStream(w http.ResponseWriter, r *http.Request) {
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		writeError(w, 500, "no_stream", "Streaming is not supported.")
-		return
-	}
-	edition := r.PathValue("e")
-	if _, err := a.publicTally(r.Context(), edition); err != nil {
-		fail(w, r, err)
-		return
-	}
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Accel-Buffering", "no")
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
-	deadline := time.After(30 * time.Minute) // clients reconnect
-	for {
-		out, err := a.publicTally(r.Context(), edition)
-		if err != nil {
-			return
-		}
-		fmt.Fprintf(w, "event: tallies\ndata: %s\n\n", out)
-		flusher.Flush()
-		select {
-		case <-r.Context().Done():
-			return
-		case <-deadline:
-			return
-		case <-ticker.C:
-		}
-	}
 }
 
 func (a *App) membershipRequest(w http.ResponseWriter, r *http.Request) {

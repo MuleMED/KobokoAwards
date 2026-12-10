@@ -102,6 +102,40 @@ func TestPerfEndpoints(t *testing.T) {
 	}
 	sort.Slice(times, func(i, j int) bool { return times[i] < times[j] })
 	t.Logf("%-30s median %8.1f ms   p95 %8.1f ms   max %8.1f ms", "cast a vote", ms(times[100]), ms(times[190]), ms(times[199]))
+
+	// Live results: 2,000 open streams on one instance. Database reads per second, and how long a
+	// vote takes to reach every viewer (the broadcaster reads every 2 s, so up to ~2 s is by design).
+	app.tallies = newTallyHub(app, 2*time.Second, 10_000)
+	streamURL := srv.URL + "/api/v1/editions/" + edition + "/public/tallies/stream"
+	streams := make([]*sseViewer, 2000)
+	for i := range streams {
+		streams[i] = watch(t, streamURL, "")
+	}
+	for _, v := range streams {
+		if _, ok := v.next(t, 10*time.Second); !ok {
+			t.Fatal("a viewer got no first frame")
+		}
+	}
+	q0 := app.tallies.queries.Load()
+	time.Sleep(10 * time.Second)
+	t.Logf("%-30s %d result reads in 10 s for 2000 viewers", "live results", app.tallies.queries.Load()-q0)
+	c, _ := newVoter(t, app, srv, fmt.Sprintf("perf-live-%d", stamp))
+	start := time.Now()
+	if r := c.vote(cat, nom, "perf-live-key"); r.status != 201 {
+		t.Fatalf("vote: %d", r.status)
+	}
+	var reach []time.Duration
+	for _, v := range streams {
+		if _, ok := v.next(t, 10*time.Second); !ok {
+			t.Fatal("a viewer never saw the vote")
+		}
+		reach = append(reach, time.Since(start))
+	}
+	sort.Slice(reach, func(i, j int) bool { return reach[i] < reach[j] })
+	t.Logf("%-30s first %6.0f ms   last of 2000 %6.0f ms", "vote reaches viewers", ms(reach[0]), ms(reach[len(reach)-1]))
+	for _, v := range streams {
+		v.cancel()
+	}
 }
 
 func ms(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }

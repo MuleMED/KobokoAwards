@@ -34,7 +34,11 @@ const (
 
 func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
+	// Only a successful answer to a public GET keeps the cache policy set by publicCachePolicy;
+	// errors and everything else are never stored by a browser or CDN.
+	if status >= 300 || w.Header().Get("Cache-Control") == "" {
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	w.WriteHeader(status)
 	if status == http.StatusNoContent {
 		return
@@ -254,6 +258,9 @@ func (a *App) middleware(next http.Handler) http.Handler {
 				return
 			}
 		}
+		if policy := publicCachePolicy(r); policy != "" {
+			h.Set("Cache-Control", policy)
+		}
 		if a.cfg.RequestTimeout > 0 && !longRunning(r) {
 			ctx, cancel := context.WithTimeout(r.Context(), a.cfg.RequestTimeout)
 			defer cancel()
@@ -261,6 +268,26 @@ func (a *App) middleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// publicCachePolicy is the CDN cache rule for a public GET, or "" for none. These answers are the same
+// for every visitor (no cookies are read or set under /public), so a CDN may store and share them.
+// Times are short where admins expect changes to show quickly; stale-if-error keeps the public site
+// readable from the CDN if the API is down. Personal data (/voter, /auth, /admin) is never cached.
+func publicCachePolicy(r *http.Request) string {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return ""
+	}
+	p := r.URL.Path
+	switch {
+	case strings.HasSuffix(p, "/public/tallies/stream"):
+		return ""
+	case p == "/api/v1/public/voting/status", strings.HasSuffix(p, "/public/tallies"):
+		return "public, max-age=0, s-maxage=5, stale-while-revalidate=10, stale-if-error=300"
+	case strings.HasPrefix(p, "/api/v1/public/"):
+		return "public, max-age=0, s-maxage=60, stale-while-revalidate=300, stale-if-error=86400"
+	}
+	return ""
 }
 
 // longRunning requests have no request deadline: live streams, exports, uploads, and the Super Admin's

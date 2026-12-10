@@ -216,7 +216,7 @@ func TestVotingRefusals(t *testing.T) {
 		{"voting_state = 'closed'", "closed"},
 		{"voting_state = 'paused'", "paused"},
 		{"voting_state = 'scheduled'", "not_open"},
-		{"voting_state = 'open', voting_opens_at_utc = now() + interval '1 hour'", "not_open"},  // before opening
+		{"voting_state = 'open', voting_opens_at_utc = now() + interval '1 hour'", "not_open"},                            // before opening
 		{"voting_opens_at_utc = now() - interval '2 days', voting_closes_at_utc = now() - interval '1 second'", "closed"}, // after closing
 	}
 	for _, tc := range cases {

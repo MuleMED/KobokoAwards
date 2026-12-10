@@ -121,6 +121,16 @@ func (a *App) sendMail(to, subject, body string) error {
 }
 
 func (a *App) routes() http.Handler {
+	if a.tallies == nil {
+		interval, maxStreams := a.cfg.StreamInterval, a.cfg.MaxStreams
+		if interval <= 0 {
+			interval = 2 * time.Second
+		}
+		if maxStreams <= 0 {
+			maxStreams = 10000
+		}
+		a.tallies = newTallyHub(a, interval, maxStreams)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if err := a.db.Ping(r.Context()); err != nil {

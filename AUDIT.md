@@ -10,6 +10,7 @@ Started 10 December 2026. A finding is **Open** until a phase fixes it *and* a t
 | 0. Safety net | C1 | `git log`: baseline commit `65e6999` |
 | 2. Google sign-in | C2, H2, L4 | `api/google_test.go` (7 tests, 23 with subtests), Playwright sign-in messages test; all Go tests, 31 Playwright tests and lint pass |
 | 3. Voting engine | C4, C6 (votes), H1, M1, M2; H3 and M3 in part | `api/voting_test.go` (7 tests), lock-removal check, Playwright countdown test; all Go tests, 32 Playwright tests and lint pass |
+| 5–6. Scale and live results | C3, H4, M13 | `api/stream_test.go` (3 tests), 2,000-stream measurement in `api/perf_test.go`; all Go tests, 33 Playwright tests and lint pass |
 | 4. Database | C3 (query cost), H5, H11, M8, M10, M12 | `api/database_test.go` (4 tests), `api/perf_test.go` at 3M votes (numbers in `api/DATABASE.md`), Playwright admin voters test; all Go tests, 33 Playwright tests and lint pass |
 
 **Decisions taken:** keep Go + pgx (approved 10 December 2026). Still open: the admin permission table (M4) and whether judges are needed. For H1 the default described there is in place until you decide otherwise.
@@ -78,11 +79,19 @@ Severity: **CRITICAL** = can produce wrong results, lose votes, or take the plat
 - *Verify:*
   - A reconciliation test: counters equal `count(*)` from `votes` after concurrent voting.
   - A k6 test with N SSE clients showing database queries stay flat as N grows.
-- **Status: query cost fixed and verified; the streaming design is still outstanding (Phase 6).**
+- **Status: Fixed and verified** (query cost in Phase 4, streaming in Phase 6).
   - Migration 008 adds `vote_counts` (per nominee, in 16 slots), kept by a trigger in the vote's own transaction, with `vote_counters_rebuild()` to recompute it from `votes`.
   - Live results, admin results and winners read the counts. At 3M votes the results query went from 955 ms to 2.7 ms (measured through the API; table in `api/DATABASE.md`).
   - At ~3 ms, the database is no longer what limits how many people can watch.
-  - Each SSE client still runs its own query every 5 s. One shared broadcaster, event IDs, bounded buffers and CDN caching come in Phase 6.
+  - Phase 6: one broadcaster per vote page per instance (`api/stream.go`) reads the counts every 2 s while anyone watches and gives every viewer the same frame.
+    - Each viewer holds at most one pending frame (the newest), so a slow phone cannot build a queue. A write that blocks for 10 s drops that viewer.
+    - Frames carry a content-derived id, the same on every instance; a browser reconnecting with `Last-Event-ID` is not re-sent what it has.
+    - A connection cap per instance (`LIVE_RESULTS_MAX_CONNECTIONS`, default 10,000) answers 503; the page then polls the CDN-cached snapshot every 30 s.
+    - Shutdown ends open streams first, so a deploy does not wait on them.
+    - The broadcaster stops when the last viewer leaves.
+  - Measured on the 3M-vote database: 2,000 open streams caused 5 result reads in 10 s (one per interval, not one per viewer), and a new vote reached all 2,000 between 1.70 and 1.71 s after it was cast.
+  - Tests: `TestLiveResultsFanOut` (200 viewers: same frame, flat reads, half disconnect mid-stream, the rest see the vote, no repeat on reconnect, broadcaster stops); `TestLiveResultsSlowViewerCapAndShutdown`.
+  - Not measured: tens of thousands of streams across several instances. That needs the load tests (Phase 11).
   - Tests: `TestVoteCountersReconcile` compares the counts with a fresh count of the votes after 60 concurrent voters, duplicates, invalidations and a rebuild; `TestConcurrentVotes` checks the tally against the rows.
   - That test caught a real bug before release: a trigger variable named like a column made every vote insert fail. It was fixed in the unreleased migration.
 
@@ -213,6 +222,11 @@ Severity: **CRITICAL** = can produce wrong results, lose votes, or take the plat
 - *Impact:* every page view reaches Go and Postgres, and Cloudflare cannot absorb a traffic spike.
 - *Fix:* `public, s-maxage=…, stale-while-revalidate=…` on non-personal public endpoints. Keep `no-store` on anything with a session, eligibility or admin data, and add `Vary: Cookie` where needed.
 - *Verify:* a test that asserts the headers per route group; a k6 run with the CDN in front, reporting the cache hit ratio.
+- **Status: Fixed in the API and tested; the CDN rule is infrastructure work for you.**
+  - Successful public GETs send `public, max-age=0, s-maxage=…, stale-while-revalidate=…, stale-if-error=…`: 5 s for vote status and live results, 60 s for content, nominees and categories.
+  - Errors, the stream, and everything under `/voter`, `/auth` and `/admin` stay `no-store`. No public endpoint reads or sets a cookie, so `Vary: Cookie` is not needed.
+  - Test: `TestCacheHeaders` checks each route group, including that a 404 and personal data are never cacheable.
+  - Cloudflare does not cache JSON by default: a Cache Rule must mark `/api/v1/public/*` and `/api/v1/editions/*/public/tallies` eligible, respect origin headers, and keep query strings in the cache key (documented in `api/README.md`). The cache hit ratio can only be measured with the CDN in front.
 
 **H5. Admin reporting scans every vote, several times per request.**
 - *Where:* `GET /admin/editions/{e}/stats` (`api/admin.go`).
@@ -389,6 +403,12 @@ Severity: **CRITICAL** = can produce wrong results, lose votes, or take the plat
   - `TestVoterListPagesFiltersAndExports`: 3 pages with no duplicates, newest first, filter, search with literal `_`, a bad cursor, CSV rows, formula escaping, audit.
   - Playwright "admin voters load page by page and search on the server" checks that one request loads one page.
 - Seen while writing that test: an unexpected API answer takes down the whole admin page ("This page couldn't load"). That is M9, Phase 8.
+
+**M13. Live results arrived truncated in browsers.** *Found in Phase 6.*
+- *Where:* the old `tallyStream` wrote `json_agg` output straight into `data:`; PostgreSQL puts line breaks between the items, and in server-sent events a line break ends the data field.
+- *Impact:* with more than one nominee, each frame reached the browser as an incomplete line of JSON. The page's `catch { /* ignore malformed frames */ }` hid it, so live updates silently did nothing and only the 30 s poll refreshed results.
+- *Fix:* every frame is compacted onto one line (`frameFor` in `api/stream.go`).
+- **Status: Fixed and verified.** `TestLiveResultsFanOut` parses each frame as an `EventSource` would; it failed before the fix.
 
 ### LOW
 

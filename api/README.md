@@ -27,6 +27,8 @@ On first start the API creates the one **Super Admin** from `KEA_SUPERADMIN_EMAI
 | `DEV_VOTER_LOGIN` | Local only: "Continue with Google" signs in a test voter when Google is not configured |
 | `SMTP_ADDR`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | Email for password resets and admin invitations. Without `SMTP_ADDR` the email is printed in the API log |
 | `CLIENT_IP_HEADER` | Header your edge proxy always sets to the visitor's IP (Cloudflare: `CF-Connecting-IP`). Per-IP limits use it; `X-Forwarded-For` is never trusted. Without it, every visitor behind the website looks like one address |
+| `DB_MAX_CONNS`, `DB_STATEMENT_TIMEOUT`, `REQUEST_TIMEOUT_SECONDS` | Pool size (20), longest query ("5s") and longest request (10). See `DATABASE.md` |
+| `LIVE_RESULTS_INTERVAL_SECONDS`, `LIVE_RESULTS_MAX_CONNECTIONS` | How often live results are pushed (2), and how many live streams one instance holds (10000). Past the cap, pages poll instead |
 | `UPLOAD_DIR`, `FILES_BASE_URL` | Where uploaded images are stored, and the URL prefix they are served from (`/api/v1/files`) |
 
 ## How it works
@@ -34,7 +36,9 @@ On first start the API creates the one **Super Admin** from `KEA_SUPERADMIN_EMAI
 |---|---|
 | `main.go` | Settings, database pool, migrations, first Super Admin |
 | `httpx.go` | JSON helpers, sessions, CSRF (double-submit cookie), rate limits, security headers |
-| `public.go` | Website content, vote pages, tallies (and the live SSE stream), forms |
+| `public.go` | Website content, vote pages, tallies, forms |
+| `stream.go` | Live results: one broadcaster per vote page, shared by every viewer |
+| `voters_admin.go` | The admin voter list (cursor pages) and CSV export |
 | `google.go` | Voter sign-in with Google (OpenID Connect) |
 | `voter.go` | Voter session, eligibility, casting votes |
 | `admin.go` | Everything under `/admin` and `/auth/admin` |
@@ -72,3 +76,13 @@ On first start the API creates the one **Super Admin** from `KEA_SUPERADMIN_EMAI
 
 ## Deploy
 `docker build -t kea-api .` builds a small image. Run it with `DATABASE_URL`, `SITE_URL` and the Google settings, and with a volume on `/data` for uploads. Put it behind the website, which forwards `/api/v1` to it through `API_ORIGIN`, or behind your load balancer on the same domain.
+
+### Behind a CDN (Cloudflare)
+Public answers are the same for everyone and say how long a CDN may keep them (`Cache-Control: s-maxage`): 5 seconds for vote status and live results, 60 seconds for content. Errors and anything personal are `no-store`. Cloudflare does not cache JSON by default, so add a Cache Rule:
+
+- **Match:** URI path starts with `/api/v1/public/`, or matches `/api/v1/editions/*/public/tallies` exactly (not `.../tallies/stream`).
+- **Then:** eligible for cache; edge TTL "use cache-control header from origin"; browser TTL "respect origin"; keep the query string in the cache key.
+- Never add a rule for `/api/v1/voter`, `/api/v1/auth` or `/api/v1/admin`.
+- Set `CLIENT_IP_HEADER=CF-Connecting-IP` on the API.
+
+The live results stream must not be buffered by any proxy (the API sends `X-Accel-Buffering: no`). Each instance pushes results to up to `LIVE_RESULTS_MAX_CONNECTIONS` viewers with one database read per interval.

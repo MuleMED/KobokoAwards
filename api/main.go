@@ -39,7 +39,9 @@ type Config struct {
 	DBMaxConns         int32
 	StatementTimeout   string        // per SQL statement, e.g. 5s
 	RequestTimeout     time.Duration // per API request (live streams and exports excepted)
-	DevVoterLogin      bool // local only: sign in a test voter without Google
+	StreamInterval     time.Duration // how often live results are read and pushed
+	MaxStreams         int           // live results connections per instance
+	DevVoterLogin      bool          // local only: sign in a test voter without Google
 	UploadDir          string
 	FilesBaseURL       string // URL prefix for uploaded files
 	SMTPAddr           string // host:port; empty logs emails instead of sending
@@ -102,6 +104,8 @@ func loadConfig() Config {
 		DBMaxConns:         int32(envInt("DB_MAX_CONNS", 20)),
 		StatementTimeout:   env("DB_STATEMENT_TIMEOUT", "5s"),
 		RequestTimeout:     time.Duration(envInt("REQUEST_TIMEOUT_SECONDS", 10)) * time.Second,
+		StreamInterval:     time.Duration(envInt("LIVE_RESULTS_INTERVAL_SECONDS", 2)) * time.Second,
+		MaxStreams:         envInt("LIVE_RESULTS_MAX_CONNECTIONS", 10000),
 		DevVoterLogin:      !production && env("DEV_VOTER_LOGIN", "false") == "true",
 		UploadDir:          env("UPLOAD_DIR", "./uploads"),
 		FilesBaseURL:       strings.TrimRight(env("FILES_BASE_URL", "/api/v1/files"), "/"),
@@ -119,6 +123,7 @@ type App struct {
 	limiter *rateLimiter
 	images  *imagePipeline
 	oidc    oidcCache
+	tallies *tallyHub
 }
 
 func main() {
@@ -163,6 +168,8 @@ func main() {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
+		// Live results streams never finish on their own: end them, then wait for normal requests.
+		app.tallies.shutdown()
 		_ = server.Shutdown(shutdown)
 	}()
 	if cfg.Production && cfg.ClientIPHeader == "" {
