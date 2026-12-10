@@ -32,15 +32,18 @@ type Selection = { category: string; nominee: string; key: string; categoryName?
 type Confirmation = VoteConfirmation & { category: string; nominee: string; nominee_id?: string };
 type State = VotingStatus["state"];
 
-function countdownText(nextEligible: string | null | undefined, clock: number) {
-  if (!nextEligible || clock <= 0) return "";
-  const seconds = Math.max(0, Math.ceil((Date.parse(nextEligible) - clock) / 1000));
+// The countdown is information only: the server decides. It never goes below zero, and once it reaches
+// zero the page asks the server again (see the effect in VotingPageContent).
+function countdownText(deadline: number | undefined, clock: number) {
+  if (!deadline || clock <= 0) return "";
+  const seconds = Math.max(0, Math.ceil((deadline - clock) / 1000));
+  if (seconds === 0) return "";
   return `next vote in ${Math.floor(seconds / 3600)}h ${String(Math.floor((seconds % 3600) / 60)).padStart(2, "0")}m`;
 }
 
 function reasonFor(eligibility: Eligibility, clock: number) {
   const next = eligibility.next_eligible_at_utc;
-  const countdown = countdownText(next, clock);
+  const countdown = countdownText(eligibility.deadline_ms, clock);
   const reasons: Record<string, string> = {
     cooldown: next ? `You can vote again after ${eatDate(next)}${countdown ? ` · ${countdown}` : ""}.` : "This category is in its 24 hour cooldown period.",
     paused: "Voting is temporarily paused.",
@@ -266,6 +269,16 @@ export function VotingPageContent({ slug }: { slug?: string }) {
     return () => source.close();
   }, [editionId, showResults, queryClient]);
 
+  // When a cooldown runs out, ask the server again rather than trusting this device's clock.
+  useEffect(() => {
+    if (clock <= 0) return;
+    eligibility.forEach((query) => {
+      const deadline = query.data?.deadline_ms;
+      // Only answers fetched before the deadline are stale; this cannot loop on a fresh answer.
+      if (query.data && !query.data.can_vote && deadline && clock >= deadline && query.dataUpdatedAt < deadline && !query.isFetching) void query.refetch();
+    });
+  }, [clock, eligibility]);
+
   const refetchEligibility = (categoryId: string) => eligibility[list.findIndex((item) => item.id === categoryId)]?.refetch();
   const castVote = useMutation({
     mutationFn: (selection: Selection) => votingAPI.cast(selection.category, selection.nominee, selection.key),
@@ -307,7 +320,7 @@ export function VotingPageContent({ slug }: { slug?: string }) {
   const canVote = state === "open" && (signedIn || googleReady);
   const totalVotes = tallies.data?.items.reduce((sum, item) => sum + item.votes, 0) ?? 0;
   const votedCount = eligibility.filter((query) => query.data?.reason === "cooldown").length;
-  const nextEligible = eligibility.map((query) => query.data?.next_eligible_at_utc).filter((value): value is string => Boolean(value)).sort()[0];
+  const nextEligible = eligibility.map((query) => query.data?.deadline_ms).filter((value): value is number => Boolean(value)).sort((a, b) => a - b)[0];
   const visible = list.filter((category) => filter === "all" || category.id === filter);
   const query = search.trim().toLowerCase();
   const heading = state === "open" ? "Voting is open" : state === "paused" ? "Voting is paused" : state === "scheduled" ? "Voting has not opened" : "Voting is closed";

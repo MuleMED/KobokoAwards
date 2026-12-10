@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"fmt"
 	"log"
 	"net/http"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type adminUser struct {
@@ -19,12 +22,12 @@ type adminUser struct {
 }
 
 const adminCols = `id, name, username, email, phone, avatar_url, role, status`
-const editionCols = `id, name, slug, year, description, logo_url, edition_state(voting_state, voting_closes_at_utc) AS voting_state,
+const editionCols = `id, name, slug, year, description, logo_url, edition_state(voting_state, voting_opens_at_utc, voting_closes_at_utc) AS voting_state,
 	voting_opens_at_utc, voting_closes_at_utc, show_public_results, nominations_open, sponsor_placement,
 	published_at_utc, has_unpublished_changes, winners_published, cover_url,
 	theme_text_color, theme_bg_color, theme_template, theme_background, event_title, event_at_utc, event_venue, watch_url`
 const categoryCols = `id, edition_id, name, description, nominee_kind, display_order`
-const nomineeCols = `id, category_id, name, work_title, bio, image_url, details, links, display_order`
+const nomineeCols = `id, category_id, name, work_title, bio, image_url, details, links, display_order, withdrawn`
 const sponsorCols = `id, edition_id, name, logo_url, website_url, description, tier, visible, display_order`
 const postCols = `id, slug, title, excerpt, body, cover_image_url, post_type, status, visibility, pinned, author,
 	publish_at AS publish_at_utc, updated_at AS updated_at_utc`
@@ -40,12 +43,47 @@ func (a *App) withAdmin(h func(http.ResponseWriter, *http.Request, adminUser)) h
 			writeError(w, 401, "unauthorized", "Sign in to continue.")
 			return
 		}
-		h(w, r, me)
+		h(w, r.WithContext(context.WithValue(r.Context(), ipKey{}, a.clientIP(r))), me)
 	}
 }
 
 func (a *App) audit(ctx context.Context, me adminUser, action, target string) {
-	_, _ = a.db.Exec(ctx, `INSERT INTO audit_log (admin_id, action, target) VALUES ($1, $2, $3)`, me.ID, action, target)
+	a.auditDetail(ctx, nil, me, action, target, nil)
+}
+
+// auditDetail records an admin action with structured detail (counts, reasons) and the request's IP.
+// Given a transaction, the entry commits or rolls back with the action itself.
+func (a *App) auditDetail(ctx context.Context, tx pgx.Tx, me adminUser, action, target string, detail map[string]any) error {
+	var raw any
+	if detail != nil {
+		b, _ := json.Marshal(detail)
+		raw = string(b)
+	}
+	ip, _ := ctx.Value(ipKey{}).(string)
+	const sql = `INSERT INTO audit_log (admin_id, action, target, detail, ip) VALUES ($1, $2, $3, $4::jsonb, $5)`
+	var err error
+	if tx != nil {
+		_, err = tx.Exec(ctx, sql, me.ID, action, target, raw, nullable(ip))
+	} else {
+		_, err = a.db.Exec(ctx, sql, me.ID, action, target, raw, nullable(ip))
+	}
+	if err != nil {
+		log.Printf("audit %s %s: %v", action, target, err)
+	}
+	return err
+}
+
+type ipKey struct{}
+
+// hasVotes answers 409 when a delete was refused because votes point at the row (votes are never deleted
+// as a side effect; withdraw the nominee or invalidate the votes instead).
+func hasVotes(w http.ResponseWriter, err error, what string) bool {
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) && pg.Code == "23503" && strings.HasPrefix(pg.ConstraintName, "votes_") {
+		writeError(w, 409, "has_votes", what+" already has votes, so it cannot be deleted. Votes are kept for the record. To take a nominee out of voting, withdraw them instead.")
+		return true
+	}
+	return false
 }
 
 // respondRow writes one row of `SELECT cols FROM table WHERE id = $1` as JSON.
@@ -374,16 +412,19 @@ func (a *App) adminRoutes(mux *http.ServeMux) {
 				return
 			}
 		}
-		tag, err := tx.Exec(r.Context(), `DELETE FROM editions WHERE id = $1`, e)
+		// Deleting a whole vote page is the one way votes are removed: Super Admin, password, and the
+		// number of votes removed is written to the audit log in the same transaction.
+		var name string
+		if err := tx.QueryRow(r.Context(), `SELECT name FROM editions WHERE id = $1`, e).Scan(&name); err != nil {
+			fail(w, r, err)
+			return
+		}
+		votes, err := tx.Exec(r.Context(), `DELETE FROM votes v USING categories c WHERE v.category_id = c.id AND c.edition_id = $1`, e)
 		if err != nil {
 			fail(w, r, err)
 			return
 		}
-		if tag.RowsAffected() == 0 {
-			writeError(w, 404, "not_found", "Vote page not found.")
-			return
-		}
-		if err := tx.Commit(r.Context()); err != nil {
+		if _, err := tx.Exec(r.Context(), `DELETE FROM editions WHERE id = $1`, e); err != nil {
 			fail(w, r, err)
 			return
 		}
@@ -391,14 +432,23 @@ func (a *App) adminRoutes(mux *http.ServeMux) {
 		if everything {
 			action = "edition.delete_everything"
 		}
-		a.audit(r.Context(), me, action, e)
+		if err := a.auditDetail(r.Context(), tx, me, action, e, map[string]any{"name": name, "votes_deleted": votes.RowsAffected()}); err != nil {
+			fail(w, r, err)
+			return
+		}
+		if err := tx.Commit(r.Context()); err != nil {
+			fail(w, r, err)
+			return
+		}
 		writeJSON(w, 204, nil)
 	})
 	// Danger zone: clear votes, nominees or categories of one vote page. Each asks for the admin's password.
 	h("POST /api/v1/admin/editions/{e}/clear/{what}", func(w http.ResponseWriter, r *http.Request, me adminUser) {
 		e, what := r.PathValue("e"), r.PathValue("what")
 		queries := map[string]string{
-			"votes":      `DELETE FROM votes v USING categories c WHERE v.category_id = c.id AND c.edition_id = $1`,
+			// Votes are invalidated, not deleted: the rows stay for the record, the counts drop to zero.
+			"votes": `UPDATE votes v SET invalidated_at = now(), invalidated_by = $2, invalidation_reason = $3
+				FROM categories c WHERE v.category_id = c.id AND c.edition_id = $1 AND v.invalidated_at IS NULL`,
 			"nominees":   `DELETE FROM nominees n USING categories c WHERE n.category_id = c.id AND c.edition_id = $1`,
 			"categories": `DELETE FROM categories WHERE edition_id = $1`,
 		}
@@ -411,6 +461,13 @@ func (a *App) adminRoutes(mux *http.ServeMux) {
 			writeError(w, 403, "forbidden", "Only the Super Admin can delete votes.")
 			return
 		}
+		body, _ := readJSON(r)
+		reason := str(body, "reason")
+		if what == "votes" && len(reason) < 5 {
+			writeError(w, 400, "reason_required", "Say why these votes are being cleared (at least 5 characters).")
+			return
+		}
+		r.Body = io.NopCloser(strings.NewReader(mustJSON(body)))
 		if !a.confirmPassword(w, r, me) {
 			return
 		}
@@ -419,16 +476,39 @@ func (a *App) adminRoutes(mux *http.ServeMux) {
 			writeError(w, 404, "not_found", "Vote page not found.")
 			return
 		}
-		tag, err := a.db.Exec(r.Context(), sql, e)
+		args := []any{e}
+		if what == "votes" {
+			args = append(args, me.ID, reason)
+		}
+		tx, err := a.db.Begin(r.Context())
 		if err != nil {
+			fail(w, r, err)
+			return
+		}
+		defer tx.Rollback(r.Context())
+		tag, err := tx.Exec(r.Context(), sql, args...)
+		if hasVotes(w, err, "This vote page") {
+			return
+		} else if err != nil {
+			fail(w, r, err)
+			return
+		}
+		detail := map[string]any{"rows": tag.RowsAffected()}
+		if what == "votes" {
+			detail["reason"] = reason
+		}
+		if err := a.auditDetail(r.Context(), tx, me, "edition.clear."+what, e, detail); err != nil {
+			fail(w, r, err)
+			return
+		}
+		if err := tx.Commit(r.Context()); err != nil {
 			fail(w, r, err)
 			return
 		}
 		if what != "votes" {
 			a.touch(r.Context(), `SELECT $1::uuid`, e)
 		}
-		a.audit(r.Context(), me, "edition.clear."+what, e)
-		writeJSON(w, 200, map[string]any{"deleted": tag.RowsAffected()})
+		writeJSON(w, 200, map[string]any{"deleted": tag.RowsAffected(), "invalidated": map[bool]int64{true: tag.RowsAffected()}[what == "votes"]})
 	})
 	h("POST /api/v1/admin/editions/{e}/voting", func(w http.ResponseWriter, r *http.Request, me adminUser) {
 		body, _ := readJSON(r)
@@ -460,7 +540,7 @@ func (a *App) adminRoutes(mux *http.ServeMux) {
 		a.respondRow(w, r, 200, `SELECT `+editionCols+` FROM editions WHERE id = $1`, e)
 	})
 	h("GET /api/v1/admin/editions/{e}/stats", func(w http.ResponseWriter, r *http.Request, me adminUser) {
-		out, err := a.one(r.Context(), `WITH v AS (SELECT v.* FROM votes v JOIN categories c ON c.id = v.category_id WHERE c.edition_id = $1)
+		out, err := a.one(r.Context(), `WITH v AS (SELECT v.* FROM votes v JOIN categories c ON c.id = v.category_id WHERE c.edition_id = $1 AND v.invalidated_at IS NULL)
 			SELECT json_build_object(
 				'total_votes', (SELECT count(*) FROM v), 'voters', (SELECT count(DISTINCT voter_id) FROM v),
 				'categories', (SELECT count(*) FROM categories WHERE edition_id = e.id),
@@ -523,7 +603,9 @@ func (a *App) adminRoutes(mux *http.ServeMux) {
 	h("DELETE /api/v1/admin/categories/{id}", func(w http.ResponseWriter, r *http.Request, me adminUser) {
 		id := r.PathValue("id")
 		a.touch(r.Context(), `SELECT edition_id FROM categories WHERE id = $1`, id)
-		if _, err := a.db.Exec(r.Context(), `DELETE FROM categories WHERE id = $1`, id); err != nil {
+		if _, err := a.db.Exec(r.Context(), `DELETE FROM categories WHERE id = $1`, id); hasVotes(w, err, "This category") {
+			return
+		} else if err != nil {
 			fail(w, r, err)
 			return
 		}
@@ -581,8 +663,12 @@ func (a *App) adminRoutes(mux *http.ServeMux) {
 		if !a.update(w, r, "nominees", id, body, map[string]field{
 			"name": {"name", "text"}, "work_title": {"work_title", "nulltext"}, "bio": {"bio", "nulltext"},
 			"image_url": {"image_url", "nulltext"}, "details": {"details", "json"}, "links": {"links", "json"},
+			"withdrawn": {"withdrawn", "bool"},
 		}) {
 			return
+		}
+		if v, ok := body["withdrawn"].(bool); ok {
+			a.auditDetail(r.Context(), nil, me, map[bool]string{true: "nominee.withdraw", false: "nominee.reinstate"}[v], id, nil)
 		}
 		a.touch(r.Context(), `SELECT c.edition_id FROM nominees n JOIN categories c ON c.id = n.category_id WHERE n.id = $1`, id)
 		a.respondRow(w, r, 200, `SELECT `+nomineeCols+` FROM nominees WHERE id = $1`, id)
@@ -590,7 +676,9 @@ func (a *App) adminRoutes(mux *http.ServeMux) {
 	h("DELETE /api/v1/admin/nominees/{id}", func(w http.ResponseWriter, r *http.Request, me adminUser) {
 		id := r.PathValue("id")
 		a.touch(r.Context(), `SELECT c.edition_id FROM nominees n JOIN categories c ON c.id = n.category_id WHERE n.id = $1`, id)
-		if _, err := a.db.Exec(r.Context(), `DELETE FROM nominees WHERE id = $1`, id); err != nil {
+		if _, err := a.db.Exec(r.Context(), `DELETE FROM nominees WHERE id = $1`, id); hasVotes(w, err, "This nominee") {
+			return
+		} else if err != nil {
 			fail(w, r, err)
 			return
 		}
@@ -615,6 +703,51 @@ func (a *App) adminRoutes(mux *http.ServeMux) {
 		}
 		a.audit(r.Context(), me, "voter.update", id)
 		a.respondRow(w, r, 200, voterViewSQL+` WHERE vr.id = $1 GROUP BY vr.id`, id)
+	})
+
+	// Investigating suspicious voting: a voter's votes can be invalidated (kept, not counted) with a reason.
+	h("POST /api/v1/admin/voters/{id}/invalidate-votes", func(w http.ResponseWriter, r *http.Request, me adminUser) {
+		if me.Role != "super_admin" {
+			writeError(w, 403, "forbidden", "Only the Super Admin can invalidate votes.")
+			return
+		}
+		body, _ := readJSON(r)
+		reason, edition := str(body, "reason"), str(body, "edition_id")
+		if len(reason) < 5 {
+			writeError(w, 400, "reason_required", "Say why these votes are being invalidated (at least 5 characters).")
+			return
+		}
+		if edition != "" && !uuidPattern.MatchString(edition) {
+			writeError(w, 400, "invalid", "Unknown vote page.")
+			return
+		}
+		r.Body = io.NopCloser(strings.NewReader(mustJSON(body)))
+		if !a.confirmPassword(w, r, me) {
+			return
+		}
+		id := r.PathValue("id")
+		tx, err := a.db.Begin(r.Context())
+		if err != nil {
+			fail(w, r, err)
+			return
+		}
+		defer tx.Rollback(r.Context())
+		tag, err := tx.Exec(r.Context(), `UPDATE votes v SET invalidated_at = now(), invalidated_by = $2, invalidation_reason = $3
+			FROM categories c WHERE v.category_id = c.id AND v.voter_id = $1 AND v.invalidated_at IS NULL
+			AND ($4::uuid IS NULL OR c.edition_id = $4::uuid)`, id, me.ID, reason, nullable(edition))
+		if err != nil {
+			fail(w, r, err)
+			return
+		}
+		if err := a.auditDetail(r.Context(), tx, me, "voter.invalidate_votes", id, map[string]any{"reason": reason, "edition_id": nullable(edition), "votes": tag.RowsAffected()}); err != nil {
+			fail(w, r, err)
+			return
+		}
+		if err := tx.Commit(r.Context()); err != nil {
+			fail(w, r, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"invalidated": tag.RowsAffected()})
 	})
 
 	// ----- public nominations -----

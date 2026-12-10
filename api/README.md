@@ -26,6 +26,7 @@ On first start the API creates the one **Super Admin** from `KEA_SUPERADMIN_EMAI
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google sign-in for voters. Authorised redirect URI: `{API_PUBLIC_URL}/auth/voter/google/callback` |
 | `DEV_VOTER_LOGIN` | Local only: "Continue with Google" signs in a test voter when Google is not configured |
 | `SMTP_ADDR`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | Email for password resets and admin invitations. Without `SMTP_ADDR` the email is printed in the API log |
+| `CLIENT_IP_HEADER` | Header your edge proxy always sets to the visitor's IP (Cloudflare: `CF-Connecting-IP`). Per-IP limits use it; `X-Forwarded-For` is never trusted. Without it, every visitor behind the website looks like one address |
 | `UPLOAD_DIR`, `FILES_BASE_URL` | Where uploaded images are stored, and the URL prefix they are served from (`/api/v1/files`) |
 
 ## How it works
@@ -48,7 +49,16 @@ On first start the API creates the one **Super Admin** from `KEA_SUPERADMIN_EMAI
   - Failures return to the vote page as `?signin=cancelled|expired|failed|unverified|blocked|unavailable`.
   - Set up: in Google Cloud, create an OAuth client (Web application) with the redirect URI `{API_PUBLIC_URL}/auth/voter/google/callback`, then set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
   - Admin sign-in (email and password) is separate and unchanged.
-- **Voting rules.** The backend alone enforces one vote per voter, per category, per rolling 24 hours. Each vote runs in a transaction that locks that voter and category, so double clicks cannot both count. Replaying an `Idempotency-Key` returns the first vote. Voting closes by itself at the closing time.
+- **Voting rules.**
+  - The backend alone enforces one valid vote per Google account, per category, per rolling 24 hours, and only between the vote page's opening and closing times (database clock, UTC).
+  - Each vote is one transaction that first takes Postgres advisory locks on (voter, idempotency key) and (voter, category), so simultaneous requests from any device or API instance cannot both count.
+  - Replaying an `Idempotency-Key` returns the first vote; reusing it for a different vote answers 422.
+  - Refusals answer 409 with `reason`, `last_vote_at_utc`, `next_eligible_at_utc` and `seconds_remaining`.
+  - Voting is limited to 20 requests per minute per voter, not per IP.
+- **Votes are kept.**
+  - Votes are append-only and their foreign keys are `RESTRICT`: a category or nominee with votes cannot be deleted (withdraw the nominee instead).
+  - "Clear all votes" and per-voter invalidation mark votes invalid with a reason and keep the rows; counts ignore them.
+  - Only deleting a whole vote page removes votes: Super Admin, password, and the count goes to the audit log.
 - **Security.**
   - Sessions are random tokens in HttpOnly, SameSite=Lax cookies; only their SHA-256 is stored.
   - Passwords use bcrypt.

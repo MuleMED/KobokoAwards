@@ -55,6 +55,11 @@ export default function ManagePage() {
     mutationFn: (id: string) => adminAPI.deleteNominee(id),
     onSuccess: async () => { setDeletingNominee(null); await refresh(); toast("Nominee removed."); }, onError: fail,
   });
+  // A nominee with votes cannot be deleted (the votes are kept); withdrawing takes them out of voting.
+  const withdraw = useMutation({
+    mutationFn: (n: Nominee) => adminAPI.updateNominee(n.id, { withdrawn: !n.withdrawn }),
+    onSuccess: async (n) => { await refresh(); toast(n.withdrawn ? `“${n.name}” withdrawn from voting. Their votes are kept.` : `“${n.name}” is back in voting.`); }, onError: fail,
+  });
   const publish = useMutation({
     mutationFn: () => adminAPI.publishEdition(edition.id),
     onSuccess: (updated) => { client.setQueryData(keys.editions, (list: Edition[] | undefined) => list?.map((x) => (x.id === updated.id ? updated : x))); toast("Changes published to the vote page."); }, onError: fail,
@@ -123,25 +128,25 @@ export default function ManagePage() {
           collapsed={collapsed.has(cat.id)}
           onToggle={() => setCollapsed((s) => { const n = new Set(s); if (n.has(cat.id)) n.delete(cat.id); else n.add(cat.id); return n; })}
           onEdit={() => setEditingCategory(cat)} onDelete={() => setDeletingCategory(cat)}
-          onAdd={() => setNomineeForm({ category: cat })} onEditNominee={(n) => setNomineeForm({ category: cat, nominee: n })} onDeleteNominee={setDeletingNominee}
+          onAdd={() => setNomineeForm({ category: cat })} onEditNominee={(n) => setNomineeForm({ category: cat, nominee: n })} onDeleteNominee={setDeletingNominee} onWithdrawNominee={(n) => withdraw.mutate(n)}
           onReorder={(ids) => void reorder(cat.id, ids)} />
       ))}
 
       {editingCategory && <CategoryModal category={editingCategory} onClose={() => setEditingCategory(null)} onSaved={async () => { setEditingCategory(null); await refresh(); toast("Category saved."); }} />}
       {nomineeForm && <NomineeModal {...nomineeForm} onClose={() => setNomineeForm(null)} onSaved={async (msg) => { setNomineeForm(null); await refresh(); toast(msg); }} />}
       <ConfirmDialog open={!!deletingCategory} title="Delete category?" confirmLabel="Delete category" busy={removeCategory.isPending}
-        message={<>“{deletingCategory?.name}” and its {(nominees.data ?? []).filter((n) => n.category_id === deletingCategory?.id).length} nominees will be deleted, together with any votes cast in it. This cannot be undone.</>}
+        message={<>“{deletingCategory?.name}” and its {(nominees.data ?? []).filter((n) => n.category_id === deletingCategory?.id).length} nominees will be deleted. This cannot be undone. A category that already has votes cannot be deleted.</>}
         confirmText="DELETE" onConfirm={() => deletingCategory && removeCategory.mutate(deletingCategory.id)} onClose={() => setDeletingCategory(null)} />
       <ConfirmDialog open={!!deletingNominee} title="Remove nominee?" confirmLabel="Remove nominee" busy={removeNominee.isPending}
-        message={<>“{deletingNominee?.name}” will be removed from this category, together with the votes cast for them. This cannot be undone.</>}
+        message={<>“{deletingNominee?.name}” will be removed from this category. This cannot be undone. A nominee who already has votes cannot be deleted; withdraw them instead.</>}
         onConfirm={() => deletingNominee && removeNominee.mutate(deletingNominee.id)} onClose={() => setDeletingNominee(null)} />
     </div>
   );
 }
 
-function CategoryBlock({ category, nominees, collapsed, onToggle, onEdit, onDelete, onAdd, onEditNominee, onDeleteNominee, onReorder }: {
+function CategoryBlock({ category, nominees, collapsed, onToggle, onEdit, onDelete, onAdd, onEditNominee, onDeleteNominee, onWithdrawNominee, onReorder }: {
   category: Category; nominees: Nominee[]; collapsed: boolean; onToggle: () => void; onEdit: () => void; onDelete: () => void; onAdd: () => void;
-  onEditNominee: (n: Nominee) => void; onDeleteNominee: (n: Nominee) => void; onReorder: (ids: string[]) => void;
+  onEditNominee: (n: Nominee) => void; onDeleteNominee: (n: Nominee) => void; onWithdrawNominee: (n: Nominee) => void; onReorder: (ids: string[]) => void;
 }) {
   const [dragging, setDragging] = useState<string | null>(null);
   const [over, setOver] = useState<string | null>(null);
@@ -175,7 +180,8 @@ function CategoryBlock({ category, nominees, collapsed, onToggle, onEdit, onDele
                 <Icon name="drag_indicator" className="cursor-grab text-title-md text-muted-text" />
                 <Avatar src={n.image_url} name={n.name} />
                 <div className="min-w-0">
-                  <p className="truncate text-label-lg text-primary">{n.work_title ? `${n.work_title} — ${n.name}` : n.name}</p>
+                  <p className={cn("truncate text-label-lg text-primary", n.withdrawn && "text-muted-text line-through")}>{n.work_title ? `${n.work_title} — ${n.name}` : n.name}</p>
+                  {n.withdrawn && <p className="text-body-sm text-danger">Withdrawn: hidden from voting and the public, votes kept</p>}
                   {n.details.length > 0 && <p className="truncate text-body-sm text-muted-text">{n.details.map((d) => `${d.label}: ${d.value}`).join(" · ")}</p>}
                   {filledLinks(n.links).length > 0 && <p className="mt-0.5 flex items-center gap-1" aria-label={`Links: ${filledLinks(n.links).map((l) => l.label).join(", ")}`}>{filledLinks(n.links).map((l) => <span key={l.key} title={l.label} style={{ color: PLATFORM_COLOR[l.key] }}><PlatformIcon platform={l.key} className="h-4 w-4" /></span>)}</p>}
                 </div>
@@ -184,6 +190,7 @@ function CategoryBlock({ category, nominees, collapsed, onToggle, onEdit, onDele
                 <IconButton icon="arrow_upward" label={`Move ${n.name} up`} disabled={i === 0} onClick={() => move(n.id, -1)} className="hidden sm:block" />
                 <IconButton icon="arrow_downward" label={`Move ${n.name} down`} disabled={i === nominees.length - 1} onClick={() => move(n.id, 1)} className="hidden sm:block" />
                 <IconButton icon="edit" label={`Edit ${n.name}`} onClick={() => onEditNominee(n)} />
+                <IconButton icon={n.withdrawn ? "undo" : "person_off"} label={n.withdrawn ? `Reinstate ${n.name}` : `Withdraw ${n.name} from voting`} onClick={() => onWithdrawNominee(n)} />
                 <IconButton icon="delete" tone="danger" label={`Delete ${n.name}`} onClick={() => onDeleteNominee(n)} />
               </div>
             </div>

@@ -330,9 +330,9 @@ function Theme() {
 
 type DangerAction = "votes" | "nominees" | "categories" | "page";
 const DANGER: { action: DangerAction; title: string; text: string; button: string; superOnly?: boolean }[] = [
-  { action: "votes", title: "Delete all votes", text: "Clears every vote and resets the counts to zero. Categories and nominees stay.", button: "Delete votes", superOnly: true },
-  { action: "nominees", title: "Delete all nominees", text: "Removes every nominee, with their votes and images. Categories stay.", button: "Delete nominees" },
-  { action: "categories", title: "Delete all categories", text: "Removes every category, with its nominees, votes, comments and nominations.", button: "Delete categories" },
+  { action: "votes", title: "Clear all votes", text: "Resets every count to zero by voiding the votes. The votes are kept on record with your reason, and voters can vote again straight away. Categories and nominees stay.", button: "Clear votes", superOnly: true },
+  { action: "nominees", title: "Delete all nominees", text: "Removes every nominee and their images. Only possible while no votes have been cast; after that, withdraw a nominee instead.", button: "Delete nominees" },
+  { action: "categories", title: "Delete all categories", text: "Removes every category with its nominees and nominations. Only possible while no votes have been cast.", button: "Delete categories" },
   { action: "page", title: "Delete this vote page", text: "Removes the page and its link, with its categories, nominees and votes. You choose whether its sponsors go too. News, the gallery and site content are never affected.", button: "Delete vote page", superOnly: true },
 ];
 
@@ -344,21 +344,22 @@ function Advanced() {
   const toast = useToast();
   const [action, setAction] = useState<DangerAction | null>(null);
   const [password, setPassword] = useState("");
+  const [reason, setReason] = useState("");
   const [scope, setScope] = useState<"page" | "everything">("page");
   const [resetOpen, setResetOpen] = useState(false);
   const current = DANGER.find((d) => d.action === action);
-  const close = () => { setAction(null); setPassword(""); setScope("page"); };
+  const close = () => { setAction(null); setPassword(""); setReason(""); setScope("page"); };
   const run = useMutation({
     mutationFn: async () => {
       if (action === "page") { await adminAPI.deleteEdition(edition.id, password, scope === "everything"); return null; }
-      return adminAPI.clearEdition(edition.id, action!, password);
+      return adminAPI.clearEdition(edition.id, action!, password, reason.trim());
     },
     onSuccess: async (result) => {
       const was = action;
       close();
       if (was === "page") { await client.invalidateQueries(); toast(scope === "everything" ? "Vote page and its sponsors deleted." : "Vote page deleted. Its sponsors were kept."); router.replace("/admin/dashboard"); return; }
       await client.invalidateQueries();
-      toast(`${current?.title.replace("Delete all ", "").replace(/^./, (c) => c.toUpperCase())} deleted (${result?.deleted ?? 0}).`);
+      toast(was === "votes" ? `Votes cleared (${result?.deleted ?? 0} voided and kept on record).` : `${current?.title.replace("Delete all ", "").replace(/^./, (c) => c.toUpperCase())} deleted (${result?.deleted ?? 0}).`);
     },
     onError: (e) => toast((e as Error).message, "error"),
   });
@@ -389,13 +390,13 @@ function Advanced() {
         </section>
       )}
       <Modal open={!!current} title={current ? `${current.title}?` : ""} onClose={close}
-        footer={<><Button variant="outline" onClick={close}>Cancel</Button><Button variant="danger-solid" busy={run.isPending} disabled={!password} onClick={() => run.mutate()}>{action === "page" ? (scope === "everything" ? "Delete everything" : "Delete vote page only") : current?.button}</Button></>}>
-        <form className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); if (password) run.mutate(); }}>
+        footer={<><Button variant="outline" onClick={close}>Cancel</Button><Button variant="danger-solid" busy={run.isPending} disabled={!password || (action === "votes" && reason.trim().length < 5)} onClick={() => run.mutate()}>{action === "page" ? (scope === "everything" ? "Delete everything" : "Delete vote page only") : current?.button}</Button></>}>
+        <form className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); if (password && (action !== "votes" || reason.trim().length >= 5)) run.mutate(); }}>
           {action === "page" ? <>
             <p className="text-body-md text-on-surface">What should be deleted with <strong>{edition.name}</strong>? This cannot be undone.</p>
             <div className="flex flex-col gap-2" role="radiogroup" aria-label="What to delete">
               {([
-                ["page", "Delete vote page only", "Removes the vote page, its categories, nominees, votes and voting settings. Its sponsors are kept and stay on the Partners & Sponsors page, ready to add to another vote page."],
+                ["page", "Delete vote page only", "Removes the vote page, its categories, nominees, votes and voting settings. The number of votes removed is written to the audit log. Its sponsors are kept and stay on the Partners & Sponsors page, ready to add to another vote page."],
                 ["everything", "Delete everything", "Removes the vote page and everything connected to it, including the sponsors on its scrolling board."],
               ] as const).map(([value, title, text]) => (
                 <label key={value} className={cn("flex cursor-pointer gap-3 rounded-md border p-3.5 transition-colors", scope === value ? "border-danger-solid bg-danger-bg/40" : "border-outline hover:bg-surface-subtle")}>
@@ -406,6 +407,9 @@ function Advanced() {
             </div>
             <p className="text-body-sm text-muted-text">News posts, the gallery and site content do not belong to a vote page and are kept either way.</p>
           </> : <p className="text-body-md text-on-surface">{current?.text} This applies to <strong>{edition.name}</strong> and cannot be undone.</p>}
+          {action === "votes" && <label className="flex flex-col gap-1.5"><span className="label">Reason (kept in the audit log)</span>
+            <input className="field" value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} placeholder="For example: rehearsal votes before launch" />
+          </label>}
           <label className="flex flex-col gap-1.5"><span className="label">Your password</span>
             <input className="field" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
           </label>

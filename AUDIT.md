@@ -9,8 +9,9 @@ Started 10 December 2026. A finding is **Open** until a phase fixes it *and* a t
 | 1. Audit | (this file) | Measurements in section 2 |
 | 0. Safety net | C1 | `git log`: baseline commit `65e6999` |
 | 2. Google sign-in | C2, H2, L4 | `api/google_test.go` (7 tests, 23 with subtests), Playwright sign-in messages test; all Go tests, 31 Playwright tests and lint pass |
+| 3. Voting engine | C4, C6 (votes), H1, M1, M2; H3 and M3 in part | `api/voting_test.go` (7 tests), lock-removal check, Playwright countdown test; all Go tests, 32 Playwright tests and lint pass |
 
-**Decisions taken:** keep Go + pgx (approved 10 December 2026). Still open: whether a scheduled page opens by itself (H1), the admin permission table (M4), and whether judges are needed.
+**Decisions taken:** keep Go + pgx (approved 10 December 2026). Still open: the admin permission table (M4) and whether judges are needed. For H1 the default described there is in place until you decide otherwise.
 
 ## 1. What the repository actually is
 
@@ -90,6 +91,25 @@ Severity: **CRITICAL** = can produce wrong results, lose votes, or take the plat
   - Replace hard vote deletion with an audited invalidation (who, when, reason). Counts exclude invalidated votes.
   - Keep full vote-page deletion for the Super Admin only, with an export first.
 - *Verify:* Go tests: deleting a nominee with votes is refused; invalidation needs a reason, writes audit, changes the tally, and keeps the row.
+- **Status: Fixed and verified.**
+  - Migration 007:
+    - the vote foreign keys are `ON DELETE RESTRICT`;
+    - new columns `invalidated_at`, `invalidated_by`, `invalidation_reason`, with a CHECK that requires a reason of at least 5 characters;
+    - a trigger makes votes append-only: a vote cannot be edited, and an invalidation cannot be undone;
+    - new `nominees.withdrawn`.
+  - API:
+    - deleting a nominee or category with votes answers 409 `has_votes`;
+    - "Clear all votes" now **invalidates** them, with a reason, inside one transaction with its audit entry;
+    - a Super Admin can invalidate one voter's votes (`POST /admin/voters/{id}/invalidate-votes`: reason and password required);
+    - withdrawn nominees are hidden from voting and from the public count, but stay in the admin results.
+  - Counts and the 24-hour rule use valid votes only, through the new partial index `votes_valid_voter_category`.
+  - Deleting a whole vote page is the one remaining way to remove votes. It needs the Super Admin and the password, and the number of votes removed is written to the audit log in the same transaction.
+  - Admin console:
+    - withdraw and reinstate buttons on each nominee;
+    - "Clear all votes" asks for a reason;
+    - the delete dialogs explain that a category or nominee with votes cannot be deleted.
+  - Test: `TestVotesAreKeptAndInvalidationIsAudited` exercises the API, and also checks that the database itself refuses a delete and an edit.
+  - Not done yet: an admin screen for per-voter invalidation (the API exists; the screen comes with Phase 9's admin work).
 
 **C5. No backups.**
 - *Where:* `docker-compose.yml`: the database is a single volume (`db-data`) and uploads are another volume (`uploads`). There is no backup job, no off-site copy and no restore procedure.
@@ -99,6 +119,23 @@ Severity: **CRITICAL** = can produce wrong results, lose votes, or take the plat
   - Media moves to R2 (see H7).
   - A documented restore procedure, with a target RPO and RTO.
 - *Verify:* a scripted restore into a fresh database, then row counts and the tally compared against the source.
+
+**C6. Every visitor shares one rate-limit bucket.** *Found in Phase 3, confirmed by capture.*
+- *Where:* `clientIP` (`api/httpx.go`) and the Next.js `/api/v1` rewrite.
+- *What I observed:* I captured what the website proxy sends to the API.
+  - When the browser sends `X-Forwarded-For: 6.6.6.6`, the API receives exactly that, so the visitor chooses their own IP.
+  - When the browser sends nothing, no header is added and the connection comes from the website server. Every visitor then has the same address.
+- *Impact:*
+  - The old vote limit of 30 per minute per IP was in effect **30 votes per minute for the whole site**.
+  - The admin sign-in limit (10 per 15 minutes) and the nomination limit (10 per hour) are shared by everyone, so one person can lock out all admins or all nominators.
+- *Fix:*
+  - Voting is now limited per voter (20 per minute per Google account), not per IP.
+  - `X-Forwarded-For` is never read.
+  - The API trusts only `CLIENT_IP_HEADER`, a header the edge proxy always overwrites (Cloudflare: `CF-Connecting-IP`). It falls back to the connection address and warns at start-up in production when the header is unset.
+- *Verify:* `TestVoteRateLimitIsPerVoter` (30 voters behind one IP all vote; one flooding voter gets 429) and `TestClientIPAndLimiterBounds`.
+- **Status:**
+  - **Votes: fixed and verified.**
+  - **Other per-IP limits: require infrastructure configuration.** Put Cloudflare (or another proxy that overwrites a client-IP header) in front, set `CLIENT_IP_HEADER`, and accept origin traffic only from that proxy. Until then, admin sign-in and the public forms share one bucket. M5 (per-account sign-in limits) removes the admin sign-in part of this in Phase 7.
 
 ### HIGH
 
@@ -110,6 +147,11 @@ Severity: **CRITICAL** = can produce wrong results, lose votes, or take the plat
   - The brief requires the server to check that UTC now lies between opening and closing.
 - *Fix:* make `edition_state` also return `scheduled` while `now() < voting_opens_at_utc`, and decide whether "scheduled" opens automatically at that time (**business decision: please confirm**).
 - *Verify:* Go tests: vote before opening → `not_open`; after closing → `closed`; paused → `paused`.
+- **Status: Fixed and verified.**
+  - Migration 007 replaces `edition_state` with a three-argument version, used everywhere: `open` before `voting_opens_at_utc` counts as `scheduled`, and `open` at or after the closing time counts as `closed`.
+  - A `scheduled` page still never opens by itself; opening stays an admin action, as before.
+  - If an admin opens voting before the opening time, the server holds it until that time, and the admin console says when it will open.
+  - Test: `TestVotingRefusals` covers closed, paused, scheduled, before opening and after closing.
 
 **H2. Google sign-in is OAuth with `userinfo`, not verified OIDC.**
 - *Where:* `api/voter.go` `googleStart` and `googleIdentity`.
@@ -150,6 +192,13 @@ Severity: **CRITICAL** = can produce wrong results, lose votes, or take the plat
   - Rate-limit voting **per voter**, not per IP. The 24-hour rule already bounds real votes, so the limit only needs to stop floods.
   - Cap the limiter's size, and move the limits that must be shared to Postgres or Cloudflare rules.
 - *Verify:* tests: a spoofed header does not change the key; the map size stays bounded under a flood; 200 voters from one IP can each vote.
+- **Status: Fixed and verified in part.**
+  - Done:
+    - the spoofable header is no longer read;
+    - voting is limited per voter;
+    - the limiter holds at most 200,000 keys and fails closed when full;
+    - tests as listed under C6.
+  - **Still outstanding:** the limits are per process, which matters once there are several API instances. That is Phase 5, with the shared-limit design.
 
 **H4. Nothing public can be cached.**
 - *Where:* `writeJSON` sets `Cache-Control: no-store` on every response, including public, non-personal endpoints such as categories, nominees, content and vote status.
@@ -224,12 +273,22 @@ Severity: **CRITICAL** = can produce wrong results, lose votes, or take the plat
   - Two concurrent requests sharing a key but naming different categories take different locks; the second fails on the primary key with a 500.
 - *Fix:* store a hash of the request with the key; return 422 `idempotency_mismatch` when it differs; take the lock on the voter and key as well.
 - *Verify:* tests for replay with the same body, replay with a different body, and concurrent same-key requests.
+- **Status: Fixed and verified.**
+  - The SHA-256 of `category|nominee` is stored with each key. Reusing a key for another vote answers 422 `idempotency_mismatch`.
+  - A replay of the same request answers 201 with the original vote and an `Idempotent-Replayed: true` header.
+  - The transaction locks (voter, key) and then (voter, category), always in that order, so it cannot deadlock.
+  - A database error during the vote answers 503 `vote_not_recorded`, never a 201.
+  - Tests: `TestVoteIdempotency`, and `TestConcurrentVotes` (30 simultaneous copies of one request → one vote).
 
 **M2. The "already voted" answer lacks the fields the brief requires.**
 - *Where:* `eligibilityResult`.
 - *Impact:* the 409 and eligibility responses carry only the next eligible time. There is no category ID, no previous vote time and no remaining seconds.
 - *Fix:* add `category_id`, `last_vote_at_utc`, `next_eligible_at_utc` and `seconds_remaining` (computed by the server).
 - *Verify:* a test on the JSON shape; a Playwright test that the countdown never goes negative and that the button re-enables at zero.
+- **Status: Fixed and verified.**
+  - Eligibility responses and 409 vote refusals now carry `category_id`, `last_vote_at_utc`, `next_eligible_at_utc`, `seconds_remaining` (rounded up) and `server_time_utc`, all from the database clock.
+  - The vote page counts down from `seconds_remaining`, so a wrong phone clock does not matter. It never shows a negative time, and at zero it asks the server again.
+  - Tests: `TestVotingRules` (JSON shape) and the Playwright test "when a cooldown ends the page asks the server again, even if the phone clock is wrong" (the phone clock is set a day behind).
 
 **M3. The audit log is thin, can be edited, and may silently miss entries.**
 - *Where:* the `audit_log` table and `a.audit()`.
@@ -242,6 +301,13 @@ Severity: **CRITICAL** = can produce wrong results, lose votes, or take the plat
   - A trigger that rejects UPDATE and DELETE.
   - Write the audit row inside the action's transaction for vote-affecting actions.
 - *Verify:* tests: an UPDATE on `audit_log` fails; invalidation without a reason is refused.
+- **Status: Fixed in part.**
+  - Done:
+    - `audit_log` has `detail jsonb` and `ip`;
+    - actions that affect votes write their audit entry inside their own transaction, with counts and reasons;
+    - audit write failures are logged instead of being dropped silently;
+    - nominee withdraw and reinstate are audited.
+  - **Still outstanding (Phase 7):** a trigger that makes `audit_log` append-only, user agents, and before/after detail on edits.
 
 **M4. Every admin can do almost everything.**
 - *Where:* the `h(...)` routes in `api/admin.go`.
@@ -304,7 +370,9 @@ Severity: **CRITICAL** = can produce wrong results, lose votes, or take the plat
 These were inspected and need no change. They will keep their tests.
 
 - **Concurrency of the 24-hour rule.** `castVote` takes `pg_advisory_xact_lock(voter, category)` *before* reading the last vote, inside one transaction, under READ COMMITTED. Each statement sees the latest committed vote, and the lock lives in Postgres, so it works across instances. Two simultaneous votes cannot both pass.
-- **The 24-hour lookup is fast at scale** (index-only scan, 0.77 ms at 3M votes, measured).
+- **The 24-hour lookup is fast at scale** (index-only scan, 0.77 ms at 3M votes, measured with the original index; the Phase 3 index is the same shape with `WHERE invalidated_at IS NULL`).
+- **The concurrency test discriminates.** With the advisory locks removed, `TestConcurrentVotes` fails: one voter got 4 votes into a category from 40 simultaneous devices. With the locks it passes (1 accepted, 39 refused).
+- **No outbox was added.** Nothing is published after a vote: live results read the database, so there is no event that could be lost between the commit and a broker. Phase 4's counters are updated inside the vote transaction for the same reason.
 - **The vote is one transaction:** the vote row and the idempotency row commit together, or neither does.
 - **No unique constraint stops a legitimate vote after 24 hours.**
 - **Passwords:** bcrypt cost 12, with timing equalised for unknown accounts.

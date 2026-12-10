@@ -250,7 +250,11 @@ func (a *App) middleware(next http.Handler) http.Handler {
 	})
 }
 
-// ---------- rate limiting (per client IP, fixed window) ----------
+// ---------- rate limiting (fixed window, in memory, per instance) ----------
+
+// maxLimiterKeys bounds the limiter's memory. When it is full, expired windows are dropped; if it is
+// still full, new keys are refused (fail closed) rather than letting a flood of fake keys grow it.
+const maxLimiterKeys = 200_000
 
 type rateLimiter struct {
 	mu   sync.Mutex
@@ -258,6 +262,7 @@ type rateLimiter struct {
 }
 type window struct {
 	start time.Time
+	per   time.Duration
 	count int
 }
 
@@ -269,27 +274,44 @@ func (l *rateLimiter) allow(key string, max int, per time.Duration) bool {
 	now := time.Now()
 	w := l.hits[key]
 	if w == nil || now.Sub(w.start) > per {
-		l.hits[key] = &window{start: now, count: 1}
+		if w == nil && len(l.hits) >= maxLimiterKeys {
+			l.sweepLocked(now)
+			if len(l.hits) >= maxLimiterKeys {
+				return false
+			}
+		}
+		l.hits[key] = &window{start: now, per: per, count: 1}
 		return true
 	}
 	w.count++
 	return w.count <= max
 }
 
-func (l *rateLimiter) sweep() {
-	l.mu.Lock()
-	defer l.mu.Unlock()
+func (l *rateLimiter) sweepLocked(now time.Time) {
 	for k, w := range l.hits {
-		if time.Since(w.start) > time.Hour {
+		if now.Sub(w.start) > w.per {
 			delete(l.hits, k)
 		}
 	}
 }
 
-func clientIP(r *http.Request) string {
-	// The site's proxy (or a load balancer) sets X-Forwarded-For; take the first hop.
-	if f := r.Header.Get("X-Forwarded-For"); f != "" {
-		return strings.TrimSpace(strings.Split(f, ",")[0])
+func (l *rateLimiter) sweep() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.sweepLocked(time.Now())
+}
+
+// clientIP is the address used for per-IP limits.
+//
+// X-Forwarded-For is never read: the website's /api proxy passes on whatever the browser sent, so it is
+// chosen by the client. The only trusted source is CLIENT_IP_HEADER, a header that the proxy in front of
+// the site always overwrites (Cloudflare: CF-Connecting-IP). Without it, the address is the connection's,
+// which behind the website proxy is the same for every visitor (see AUDIT.md H3).
+func (a *App) clientIP(r *http.Request) string {
+	if h := a.cfg.ClientIPHeader; h != "" {
+		if ip := net.ParseIP(strings.TrimSpace(r.Header.Get(h))); ip != nil {
+			return ip.String()
+		}
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
@@ -299,7 +321,12 @@ func clientIP(r *http.Request) string {
 }
 
 func (a *App) limited(w http.ResponseWriter, r *http.Request, bucket string, max int, per time.Duration) bool {
-	if a.limiter.allow(bucket+"|"+clientIP(r), max, per) {
+	return a.limitedKey(w, bucket+"|"+a.clientIP(r), max, per)
+}
+
+// limitedKey rate-limits by any key (a voter id, an account), answering 429 when over the limit.
+func (a *App) limitedKey(w http.ResponseWriter, key string, max int, per time.Duration) bool {
+	if a.limiter.allow(key, max, per) {
 		return false
 	}
 	w.Header().Set("Retry-After", strconv.Itoa(int(per.Seconds())))
@@ -312,6 +339,11 @@ func (a *App) limited(w http.ResponseWriter, r *http.Request, bucket string, max
 func str(body map[string]any, key string) string {
 	v, _ := body[key].(string)
 	return strings.TrimSpace(v)
+}
+
+func mustJSON(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
 }
 
 // nullable turns "" into SQL NULL.

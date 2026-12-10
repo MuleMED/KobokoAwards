@@ -49,7 +49,8 @@ export function EventHeader() {
     mutationFn: (state: VotingState) => adminAPI.setVotingState(edition.id, state),
     onSuccess: (updated) => {
       client.setQueryData(keys.editions, (list: typeof edition[] | undefined) => list?.map((x) => (x.id === updated.id ? updated : x)));
-      toast(updated.voting_state === "open" ? "Voting is open." : updated.voting_state === "paused" ? "Voting is paused." : "Voting is closed.");
+      // The server only counts votes between the opening and closing times, so "open" before the opening time waits for it.
+      toast(updated.voting_state === "open" ? "Voting is open." : updated.voting_state === "scheduled" ? `Voting will open at ${eat(updated.voting_opens_at_utc)}. Change the opening time in Settings to open sooner.` : updated.voting_state === "paused" ? "Voting is paused." : "Voting is closed.");
       setConfirm(null);
     },
     onError: (e) => toast((e as Error).message, "error"),

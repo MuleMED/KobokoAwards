@@ -13,23 +13,26 @@ import (
 )
 
 // The vote page open now, else the newest one.
-const defaultEditionSQL = `(SELECT id FROM editions ORDER BY (edition_state(voting_state, voting_closes_at_utc) = 'open') DESC, created_at DESC LIMIT 1)`
+const defaultEditionSQL = `(SELECT id FROM editions ORDER BY (edition_state(voting_state, voting_opens_at_utc, voting_closes_at_utc) = 'open') DESC, created_at DESC LIMIT 1)`
 
 // tallySQL returns live counts for edition $1 as {edition_id, frozen, ..., items}.
 const tallySQL = `SELECT json_build_object(
 	'edition_id', e.id,
-	'frozen', edition_state(e.voting_state, e.voting_closes_at_utc) = 'closed',
+	'frozen', edition_state(e.voting_state, e.voting_opens_at_utc, e.voting_closes_at_utc) = 'closed',
 	'results_published', false,
 	'generated_at_utc', now(),
 	'items', coalesce((SELECT json_agg(t ORDER BY t.cat_order, t.nom_order) FROM (
 		SELECT c.id AS category_id, c.name AS category, n.id AS nominee_id, nominee_label(n.name, n.work_title) AS nominee,
-			count(v.id)::int AS votes,
+			n.withdrawn, count(v.id)::int AS votes,
 			CASE WHEN sum(count(v.id)) OVER (PARTITION BY c.id) > 0
 				THEN round(count(v.id) * 100.0 / sum(count(v.id)) OVER (PARTITION BY c.id), 2) ELSE 0 END::float8 AS percentage,
 			c.display_order AS cat_order, n.display_order AS nom_order
-		FROM categories c JOIN nominees n ON n.category_id = c.id LEFT JOIN votes v ON v.nominee_id = n.id
-		WHERE c.edition_id = e.id GROUP BY c.id, n.id) t), '[]'::json))
+		FROM categories c JOIN nominees n ON n.category_id = c.id LEFT JOIN votes v ON v.nominee_id = n.id AND v.invalidated_at IS NULL
+		WHERE c.edition_id = e.id /*nominees*/ GROUP BY c.id, n.id) t), '[]'::json))
 FROM editions e WHERE e.id = $1`
+
+// publicTallySQL leaves out withdrawn nominees; the admin results (tallySQL) show them, marked.
+var publicTallySQL = strings.Replace(tallySQL, "/*nominees*/", "AND NOT n.withdrawn", 1)
 
 func (a *App) publicRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/public/editions", func(w http.ResponseWriter, r *http.Request) {
@@ -82,7 +85,8 @@ func (a *App) publicRoutes(mux *http.ServeMux) {
 			ELSE json_build_object('published', true, 'published_at_utc', e.winners_published_at, 'items', coalesce((
 				SELECT json_agg(json_build_object('category_id', w.category_id, 'category', w.category, 'nominee_id', w.nominee_id, 'nominee', w.nominee, 'confirmed_at_utc', e.winners_published_at) ORDER BY w.cat_order)
 				FROM (SELECT DISTINCT ON (c.id) c.id AS category_id, c.name AS category, n.id AS nominee_id, nominee_label(n.name, n.work_title) AS nominee, c.display_order AS cat_order
-					FROM categories c JOIN nominees n ON n.category_id = c.id LEFT JOIN votes v ON v.nominee_id = n.id
+					FROM categories c JOIN nominees n ON n.category_id = c.id AND NOT n.withdrawn
+					LEFT JOIN votes v ON v.nominee_id = n.id AND v.invalidated_at IS NULL
 					WHERE c.edition_id = e.id GROUP BY c.id, n.id ORDER BY c.id, count(v.id) DESC, n.display_order) w), '[]'::json)) END
 			FROM editions e WHERE e.id = $1`, r.PathValue("e"))
 		if err != nil {
@@ -94,7 +98,7 @@ func (a *App) publicRoutes(mux *http.ServeMux) {
 
 	// Voting
 	mux.HandleFunc("GET /api/v1/public/vote-pages", func(w http.ResponseWriter, r *http.Request) {
-		a.page(w, r, `SELECT slug, name, year, edition_state(voting_state, voting_closes_at_utc) AS state, description, logo_url FROM editions ORDER BY created_at DESC`)
+		a.page(w, r, `SELECT slug, name, year, edition_state(voting_state, voting_opens_at_utc, voting_closes_at_utc) AS state, description, logo_url FROM editions ORDER BY created_at DESC`)
 	})
 	mux.HandleFunc("GET /api/v1/public/voting/status", a.votingStatus)
 	mux.HandleFunc("GET /api/v1/public/voting/categories", func(w http.ResponseWriter, r *http.Request) {
@@ -135,7 +139,7 @@ func (a *App) publicRoutes(mux *http.ServeMux) {
 
 const publicNomineesSQL = `SELECT n.id, n.category_id, n.name, n.work_title, n.bio, n.links,
 	CASE WHEN coalesce(n.image_url, '') <> '' THEN json_build_array(json_build_object('url', n.image_url, 'alt_text', n.name, 'display_order', 0)) ELSE '[]'::json END AS images
-	FROM nominees n JOIN categories c ON c.id = n.category_id`
+	FROM nominees n JOIN categories c ON c.id = n.category_id AND NOT n.withdrawn`
 
 // editionFor resolves ?vote_page=slug, or the default vote page when slug is empty.
 func (a *App) editionFor(ctx context.Context, slug string) (string, error) {
@@ -171,7 +175,7 @@ func (a *App) votingStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := a.one(r.Context(), `SELECT json_build_object(
 		'available', true, 'google_sign_in_available', $2::bool, 'edition_id', id, 'name', name, 'year', year,
-		'description', description, 'logo_url', logo_url, 'state', edition_state(voting_state, voting_closes_at_utc),
+		'description', description, 'logo_url', logo_url, 'state', edition_state(voting_state, voting_opens_at_utc, voting_closes_at_utc),
 		'timezone', 'Africa/Kampala', 'server_time_utc', now(),
 		'voting_opens_at_utc', voting_opens_at_utc, 'voting_closes_at_utc', voting_closes_at_utc,
 		'voting_opens_at_eat', to_char(voting_opens_at_utc AT TIME ZONE 'Africa/Kampala', 'YYYY-MM-DD"T"HH24:MI:SS"+03:00"'),
@@ -194,9 +198,9 @@ func (a *App) publicTally(ctx context.Context, edition string) (json.RawMessage,
 		return nil, err
 	}
 	if !show {
-		return a.one(ctx, `SELECT json_build_object('edition_id', id, 'frozen', edition_state(voting_state, voting_closes_at_utc) = 'closed', 'results_published', false, 'items', '[]'::json) FROM editions WHERE id = $1`, edition)
+		return a.one(ctx, `SELECT json_build_object('edition_id', id, 'frozen', edition_state(voting_state, voting_opens_at_utc, voting_closes_at_utc) = 'closed', 'results_published', false, 'items', '[]'::json) FROM editions WHERE id = $1`, edition)
 	}
-	return a.one(ctx, tallySQL, edition)
+	return a.one(ctx, publicTallySQL, edition)
 }
 
 // tallyStream sends the tallies every 5 seconds as server-sent events.

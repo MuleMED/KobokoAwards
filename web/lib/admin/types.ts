@@ -41,8 +41,8 @@ export type NomineeKind = "artist" | "song" | "album";
 export type Category = { id: string; edition_id: string; name: string; description?: string | null; nominee_kind: NomineeKind; display_order: number };
 export type NomineeDetail = { label: string; value: string };
 export type NomineeLinks = Partial<Record<import("@/lib/nominee-links").Platform, string>>;
-export type Nominee = { id: string; category_id: string; name: string; work_title?: string | null; bio?: string | null; image_url?: string | null; details: NomineeDetail[]; links?: NomineeLinks; display_order: number };
-export type NomineeInput = Pick<Nominee, "name" | "work_title" | "bio" | "image_url" | "details" | "links">;
+export type Nominee = { id: string; category_id: string; name: string; work_title?: string | null; bio?: string | null; image_url?: string | null; details: NomineeDetail[]; links?: NomineeLinks; display_order: number; withdrawn?: boolean };
+export type NomineeInput = Pick<Nominee, "name" | "work_title" | "bio" | "image_url" | "details" | "links" | "withdrawn">;
 
 export type Stats = { total_votes: number; voters: number; categories: number; nominees: number; votes_by_hour: { hour_utc: string; votes: number }[]; generated_at_utc: string };
 

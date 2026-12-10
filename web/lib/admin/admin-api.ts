@@ -80,7 +80,7 @@ export const adminAPI = {
   /** Danger zone: every destructive action re-checks the admin's password. */
   /** everything: also delete this vote page's sponsors. Otherwise they are kept, unlinked. */
   deleteEdition: (id: string, password: string, everything = false) => request<void>(`/admin/editions/${e(id)}${everything ? "?with=everything" : ""}`, { method: "DELETE", body: json({ password }) }),
-  clearEdition: (id: string, what: "votes" | "nominees" | "categories", password: string) => request<{ deleted: number }>(`/admin/editions/${e(id)}/clear/${what}`, { method: "POST", body: json({ password }) }),
+  clearEdition: (id: string, what: "votes" | "nominees" | "categories", password: string, reason?: string) => request<{ deleted: number }>(`/admin/editions/${e(id)}/clear/${what}`, { method: "POST", body: json({ password, reason }) }),
   stats: (id: string) => request<Stats>(`/admin/editions/${e(id)}/stats`),
 
   // Categories and nominees

@@ -160,6 +160,25 @@ test("a category cooldown shows a live countdown and blocks its vote buttons", a
   await expect(page.getByRole("button", { name: /^Vote for Fake Nominee/ })).toBeDisabled();
 });
 
+test("when a cooldown ends the page asks the server again, even if the phone clock is wrong", async ({ page }) => {
+  await mockVoting(page, "open", true);
+  // The phone's clock is a day behind; the server says 2 seconds remain.
+  await page.clock.install({ time: Date.now() - 24 * 60 * 60 * 1000 });
+  let calls = 0;
+  await page.route("**/api/v1/voter/voting/eligibility?**", (route) => {
+    calls += 1;
+    return route.fulfill({ json: calls === 1
+      ? { can_vote: false, reason: "cooldown", next_eligible_at_utc: new Date(Date.now() + 2000).toISOString(), seconds_remaining: 2, timezone: "Africa/Kampala" }
+      : { can_vote: true, reason: "eligible", next_eligible_at_utc: null, seconds_remaining: 0, timezone: "Africa/Kampala" } });
+  });
+  await page.goto("/vote");
+  await expect(page.getByRole("button", { name: /^Vote for Fake Nominee/ })).toBeDisabled();
+  await page.clock.runFor(3500);
+  await expect(page.getByRole("button", { name: /^Vote for Fake Nominee/ })).toBeEnabled();
+  expect(calls).toBe(2);
+  await expect(page.getByText(/next vote in -/)).toHaveCount(0);
+});
+
 test("tapping a nominee opens the photo popup with vote and share", async ({ page }) => {
   await mockVoting(page);
   await page.goto("/vote/fake-test-awards");

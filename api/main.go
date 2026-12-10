@@ -34,6 +34,7 @@ type Config struct {
 	GoogleClientID     string
 	GoogleClientSecret string
 	GoogleIssuer       string // OpenID Connect issuer; always Google's outside tests
+	ClientIPHeader     string // header the edge proxy sets to the visitor's IP, e.g. CF-Connecting-IP
 	DevVoterLogin      bool // local only: sign in a test voter without Google
 	UploadDir          string
 	FilesBaseURL       string // URL prefix for uploaded files
@@ -86,6 +87,7 @@ func loadConfig() Config {
 		GoogleClientID:     env("GOOGLE_CLIENT_ID", ""),
 		GoogleClientSecret: env("GOOGLE_CLIENT_SECRET", ""),
 		GoogleIssuer:       googleIssuer,
+		ClientIPHeader:     env("CLIENT_IP_HEADER", ""),
 		DevVoterLogin:      !production && env("DEV_VOTER_LOGIN", "false") == "true",
 		UploadDir:          env("UPLOAD_DIR", "./uploads"),
 		FilesBaseURL:       strings.TrimRight(env("FILES_BASE_URL", "/api/v1/files"), "/"),
@@ -143,6 +145,9 @@ func main() {
 		defer cancel()
 		_ = server.Shutdown(shutdown)
 	}()
+	if cfg.Production && cfg.ClientIPHeader == "" {
+		log.Printf("warning: CLIENT_IP_HEADER is not set, so per-IP rate limits (admin sign-in, forms) are shared by all visitors behind the website proxy")
+	}
 	log.Printf("KEA API listening on %s (site %s, google sign-in %v, dev voter login %v)", cfg.Addr, cfg.SiteURL, cfg.GoogleClientID != "", cfg.DevVoterLogin)
 	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)

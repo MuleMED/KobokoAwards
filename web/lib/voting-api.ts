@@ -47,7 +47,12 @@ export type VoteTally = {
   results_published: false;
   items: { category_id: string; category: string; nominee_id: string; nominee: string; votes: number; percentage: number }[];
 };
-export type Eligibility = { can_vote: boolean; reason: string; next_eligible_at_utc: string | null; timezone: string };
+export type Eligibility = {
+  can_vote: boolean; reason: string; category_id?: string; last_vote_at_utc?: string | null; next_eligible_at_utc: string | null;
+  seconds_remaining?: number; server_time_utc?: string; timezone: string;
+  /** When the cooldown ends on this device's clock: now + the server's seconds_remaining, so a wrong phone clock does not matter. */
+  deadline_ms?: number;
+};
 export type VoteConfirmation = { vote_id: string; cast_at_utc: string; confirmation_url: string };
 
 export class VotingAPIError extends Error {
@@ -69,7 +74,8 @@ export const votingAPI = {
   nominees: (category: string) => json<{ items: VotingNominee[] }>(`/public/voting/nominees?category_id=${encodeURIComponent(category)}`, { cache: "no-store" }).then((x) => x.items),
   tallies: (edition: string) => json<VoteTally>(`/editions/${encodeURIComponent(edition)}/public/tallies`, { cache: "no-store" }),
   me: () => json<{ id: string; email: string; name?: string | null; picture_url?: string | null }>("/auth/voter/me", { credentials: "include", cache: "no-store" }),
-  eligibility: (category: string) => json<Eligibility>(`/voter/voting/eligibility?category_id=${encodeURIComponent(category)}`, { credentials: "include", cache: "no-store" }),
+  eligibility: (category: string) => json<Eligibility>(`/voter/voting/eligibility?category_id=${encodeURIComponent(category)}`, { credentials: "include", cache: "no-store" })
+    .then((e) => ({ ...e, deadline_ms: e.seconds_remaining && e.seconds_remaining > 0 ? Date.now() + e.seconds_remaining * 1000 : e.next_eligible_at_utc ? Date.parse(e.next_eligible_at_utc) : undefined })),
   async cast(category: string, nominee: string, idempotencyKey: string) {
     const csrf = await json<{ csrf_token: string }>("/auth/voter/csrf", { credentials: "include", cache: "no-store" });
     return json<VoteConfirmation>("/voter/voting/votes", {
