@@ -1,7 +1,7 @@
 "use client";
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { keepPreviousData, useInfiniteQuery, useMutation, useQueryClient, type InfiniteData } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import { EventHeader, PageTitle } from "@/components/admin/event-header";
 import { Button } from "@/components/admin/ui/button";
 import { Icon } from "@/components/admin/ui/icon";
@@ -9,39 +9,69 @@ import { ConfirmDialog } from "@/components/admin/ui/modal";
 import { Badge, EmptyState, ErrorNote, Loading } from "@/components/admin/ui/misc";
 import { useToast } from "@/components/admin/ui/toast";
 import { adminAPI } from "@/lib/admin/admin-api";
-import { downloadFile, eat, toCSV } from "@/lib/admin/format";
+import { USE_MOCK_API, apiFetch } from "@/lib/admin/api";
+import { API_BASE } from "@/lib/api";
+import { downloadFile, eat } from "@/lib/admin/format";
 import { keys, useEdition } from "@/lib/admin/hooks";
-import type { Voter } from "@/lib/admin/types";
+import type { Voter, VoterFilter, VoterPage } from "@/lib/admin/types";
 import { cn } from "@/lib/utils";
 
-type Filter = "all" | "active" | "flagged" | "blocked";
+type Filter = VoterFilter;
+
+/** The search box, settled for 300 ms before it is sent to the server. */
+function useSettled(value: string, ms = 300) {
+  const [settled, setSettled] = useState(value);
+  useEffect(() => { const t = setTimeout(() => setSettled(value), ms); return () => clearTimeout(t); }, [value, ms]);
+  return settled;
+}
 
 export default function VotersPage() {
   const { edition } = useEdition();
   const client = useQueryClient();
   const toast = useToast();
-  const voters = useQuery({ queryKey: keys.voters(edition.id), queryFn: () => adminAPI.voters(edition.id) });
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
+  const q = useSettled(query.trim().toLowerCase());
+  // Pages of 100 from the server (keyset cursor). Millions of voters never reach the browser at once.
+  const voters = useInfiniteQuery({
+    queryKey: [...keys.voters(edition.id), filter, q],
+    queryFn: ({ pageParam }) => adminAPI.voters(edition.id, { cursor: pageParam, filter, q }),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => last.next_cursor,
+    placeholderData: keepPreviousData,
+  });
   const [blocking, setBlocking] = useState<Voter | null>(null);
 
   const update = useMutation({
     mutationFn: ({ id, input }: { id: string; input: Partial<Pick<Voter, "status" | "flagged">> }) => adminAPI.updateVoter(id, input),
-    onSuccess: (v) => { client.setQueryData(keys.voters(edition.id), (list: Voter[] | undefined) => list?.map((x) => (x.id === v.id ? v : x))); setBlocking(null); toast(v.status === "blocked" ? "Voter blocked." : "Voter updated."); },
+    onSuccess: (v) => {
+      // Only the status and flag change; the vote numbers on this page stay as listed.
+      client.setQueriesData({ queryKey: keys.voters(edition.id) }, (data: InfiniteData<VoterPage> | undefined) => data && {
+        ...data, pages: data.pages.map((p) => ({ ...p, items: p.items.map((x) => (x.id === v.id ? { ...x, status: v.status, flagged: v.flagged } : x)) })),
+      });
+      void client.invalidateQueries({ queryKey: keys.voters(edition.id) });
+      setBlocking(null); toast(v.status === "blocked" ? "Voter blocked." : "Voter updated.");
+    },
     onError: (e) => toast((e as Error).message, "error"),
   });
 
-  const rows = useMemo(() => (voters.data ?? [])
-    .filter((v) => filter === "all" || (filter === "flagged" ? v.flagged : v.status === filter))
-    .filter((v) => v.email.toLowerCase().includes(query.trim().toLowerCase()))
-    .sort((a, b) => (b.last_vote_at_utc ?? "").localeCompare(a.last_vote_at_utc ?? "")), [voters.data, filter, query]);
+  const rows = voters.data?.pages.flatMap((p) => p.items) ?? [];
+  // Every first page carries the vote page's tab counts; the previous answer stays on screen while a new filter loads.
+  const counts: Record<Filter, number> = voters.data?.pages[0]?.counts ?? { all: 0, active: 0, flagged: 0, blocked: 0 };
+  const [exporting, setExporting] = useState(false);
 
-  function exportLog() {
-    const csv = toCSV([["email", "votes", "first_vote_eat", "last_vote_eat", "status", "flagged"], ...(voters.data ?? []).map((v) => [v.email, v.votes, eat(v.first_vote_at_utc), eat(v.last_vote_at_utc), v.status, v.flagged ? "yes" : "no"])]);
-    downloadFile(`${edition.slug}-voter-log.csv`, csv);
+  async function exportLog() {
+    const path = adminAPI.votersExportPath(edition.id, { filter, q });
+    if (!USE_MOCK_API) { // a plain download link: the browser streams the file to disk
+      const link = document.createElement("a");
+      link.href = `${API_BASE}${path}`;
+      link.download = `${edition.slug}-voter-log.csv`;
+      link.click();
+      return;
+    }
+    setExporting(true);
+    try { downloadFile(`${edition.slug}-voter-log.csv`, await (await apiFetch(path)).text()); } finally { setExporting(false); }
   }
-
-  const counts = { all: voters.data?.length ?? 0, active: voters.data?.filter((v) => v.status === "active").length ?? 0, flagged: voters.data?.filter((v) => v.flagged).length ?? 0, blocked: voters.data?.filter((v) => v.status === "blocked").length ?? 0 };
 
   return (
     <div className="flex flex-col gap-5">
@@ -53,7 +83,7 @@ export default function VotersPage() {
             <div className="mb-1 flex items-center gap-2.5"><Icon name="group" className="text-headline-md text-secondary" /><h2 className="text-headline-sm text-primary">Verified Voter Directory</h2></div>
             <p className="text-body-sm text-muted-text">Google-verified voters for this edition. Review flagged entries, block abuse, or export the voter log.</p>
           </div>
-          <Button icon="download" onClick={exportLog} disabled={!voters.data?.length}>Export Voter Log</Button>
+          <Button icon="download" onClick={() => void exportLog()} busy={exporting} disabled={!counts.all}>Export Voter Log</Button>
         </header>
 
         <div className="flex flex-wrap items-center justify-between gap-3 py-4">
@@ -66,12 +96,12 @@ export default function VotersPage() {
           </div>
           <label className="flex items-center gap-2 rounded border border-outline bg-surface-subtle px-3 py-1.5">
             <Icon name="search" className="text-title-md text-muted-text" />
-            <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search by email…" aria-label="Search voters" className="w-52 border-0 bg-transparent p-0 text-body-md focus:ring-0" />
+            <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Email starts with…" aria-label="Search voters" className="w-52 border-0 bg-transparent p-0 text-body-md focus:ring-0" />
           </label>
         </div>
 
         {voters.isPending ? <Loading /> : voters.error ? <ErrorNote error={voters.error} /> : !rows.length ? (
-          <EmptyState icon="how_to_reg" title={voters.data.length ? "No voters match" : "No voters yet"}>{voters.data.length ? "Try another filter or search." : "Voters appear here after they sign in with Google and cast a vote."}</EmptyState>
+          <EmptyState icon="how_to_reg" title={counts.all ? "No voters match" : "No voters yet"}>{counts.all ? "Try another filter, or the start of an email address." : "Voters appear here after they sign in with Google and cast a vote."}</EmptyState>
         ) : (
           <div className="overflow-x-auto rounded-md border border-outline">
             <table className="w-full min-w-[860px] text-left">
@@ -98,6 +128,9 @@ export default function VotersPage() {
                 ))}
               </tbody>
             </table>
+            {voters.hasNextPage && <div className="border-t border-outline p-3 text-center">
+              <Button variant="outline" icon="expand_more" busy={voters.isFetchingNextPage} onClick={() => void voters.fetchNextPage()}>Show more voters</Button>
+            </div>}
           </div>
         )}
       </article>

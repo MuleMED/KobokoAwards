@@ -169,7 +169,12 @@ export async function mockFetch(path: string, init?: RequestInit): Promise<Respo
     if (what === "voters") {
       const here = state.votes.filter((v) => catIds.has(v.category_id));
       const ids = new Set(here.map((v) => v.voter_id));
-      return page(state.voters.filter((v) => ids.has(v.id)).map((v) => voterView(here, v)));
+      const all = state.voters.filter((v) => ids.has(v.id)).map((v) => voterView(here, v));
+      const filter = url.searchParams.get("filter"), q = url.searchParams.get("q") ?? "";
+      const items = all.filter((v) => (!filter || (filter === "flagged" ? v.flagged : v.status === filter)) && v.email.startsWith(q))
+        .sort((a, b) => (b.last_vote_at_utc ?? "").localeCompare(a.last_vote_at_utc ?? ""));
+      const counts = { all: all.length, active: all.filter((v) => v.status === "active").length, flagged: all.filter((v) => v.flagged).length, blocked: all.filter((v) => v.status === "blocked").length };
+      return respond({ items, next_cursor: null, counts });
     }
     if (what === "nomination-submissions") return page(state.submissions.filter((s) => catIds.has(s.category_id) && s.status === (url.searchParams.get("status") ?? s.status)));
     const sponsors = state.sponsors.filter((s) => s.edition_id === edition.id);
@@ -222,6 +227,14 @@ export async function mockFetch(path: string, init?: RequestInit): Promise<Respo
   }
 
   // Voters
+  match = m(/^\/admin\/editions\/([^/]+)\/voters\/export$/);
+  if (match && method === "GET") {
+    const catIds = new Set(state.categories.filter((c) => c.edition_id === match![1]).map((c) => c.id));
+    const here = state.votes.filter((v) => catIds.has(v.category_id));
+    const rows = state.voters.filter((v) => here.some((x) => x.voter_id === v.id)).map((v) => voterView(here, v));
+    const csv = ["email,votes,first_vote_utc,last_vote_utc,status,flagged", ...rows.map((v) => [v.email, v.votes, v.first_vote_at_utc, v.last_vote_at_utc, v.status, v.flagged].join(","))].join("\n");
+    return new Response(csv, { status: 200, headers: { "Content-Type": "text/csv" } });
+  }
   match = m(/^\/admin\/voters\/([^/]+)$/);
   if (match && method === "PATCH") {
     const voter = state.voters.find((v) => v.id === match![1]);

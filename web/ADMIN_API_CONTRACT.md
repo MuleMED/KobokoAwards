@@ -49,7 +49,9 @@ Types for every request and response are in `lib/types.ts`; `mocks/handler.ts` i
 ## Voters, results, nominations
 | Method | Path | Body → Returns |
 |---|---|---|
-| GET | `/admin/editions/{e}/voters` | → list of `Voter` |
+| GET | `/admin/editions/{e}/voters` | `?limit=` (≤500, default 100) `&cursor=` `&filter=all\|active\|flagged\|blocked` `&q=` (start of the email) → `{items: Voter[], next_cursor: string\|null, counts?}`. Newest activity first; pass `next_cursor` back for the next page. `counts` (`{all,active,flagged,blocked}`) comes with the first page only. |
+| GET | `/admin/editions/{e}/voters/export` | Same filters → the voter log as CSV, streamed. Audited as `voters.export`. |
+| POST | `/admin/voters/{id}/invalidate-votes` | Super Admin. `{reason, password, edition_id?}` → `{invalidated}`. Votes are kept, marked invalid, and no longer counted. |
 | PATCH | `/admin/voters/{id}` | `{status?:"active"\|"blocked", flagged?}` → `Voter`. Blocked voters get eligibility reason `voter_inactive`. |
 | GET | `/admin/editions/{e}/results` | → `Results` (live counts, admin only) |
 | POST | `/admin/editions/{e}/winners/publish` | → `Edition` (`winners_published=true`; fills the public `/winners` endpoint) |

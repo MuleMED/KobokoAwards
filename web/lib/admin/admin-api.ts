@@ -1,5 +1,5 @@
 import { apiFetch } from "@/lib/admin/api";
-import type { Admin, Category, Edition, EditionCreate, GalleryInput, GalleryItem, EditionUpdate, NominationSubmission, Nominee, NomineeInput, Page, Post, PostInput, Results, Sponsor, SponsorInput, Stats, Voter, VotingState, SiteProfile } from "@/lib/admin/types";
+import type { Admin, Category, Edition, EditionCreate, GalleryInput, GalleryItem, EditionUpdate, NominationSubmission, Nominee, NomineeInput, Page, Post, PostInput, Results, Sponsor, SponsorInput, Stats, Voter, VoterFilter, VoterPage, VotingState, SiteProfile } from "@/lib/admin/types";
 
 export class AdminAPIError extends Error {
   constructor(readonly status: number, message: string, readonly code?: string) { super(message); }
@@ -95,7 +95,21 @@ export const adminAPI = {
   reorderNominees: (category: string, ids: string[]) => request<void>(`/admin/categories/${e(category)}/nominees/order`, { method: "PUT", body: json({ ids }) }),
 
   // Voters
-  voters: (edition: string) => list<Voter>(`/admin/editions/${e(edition)}/voters`),
+  /** One page of a vote page's voters, newest activity first. Filtering and search run on the server. */
+  voters: (edition: string, opts: { cursor?: string | null; filter?: VoterFilter; q?: string } = {}) => {
+    const q = new URLSearchParams({ limit: "100" });
+    if (opts.cursor) q.set("cursor", opts.cursor);
+    if (opts.filter && opts.filter !== "all") q.set("filter", opts.filter);
+    if (opts.q) q.set("q", opts.q);
+    return request<VoterPage>(`/admin/editions/${e(edition)}/voters?${q}`);
+  },
+  /** The voter log as CSV, streamed by the server. */
+  votersExportPath: (edition: string, opts: { filter?: VoterFilter; q?: string } = {}) => {
+    const q = new URLSearchParams();
+    if (opts.filter && opts.filter !== "all") q.set("filter", opts.filter);
+    if (opts.q) q.set("q", opts.q);
+    return `/admin/editions/${e(edition)}/voters/export${q.size ? `?${q}` : ""}`;
+  },
   updateVoter: (id: string, input: Partial<Pick<Voter, "status" | "flagged">>) => request<Voter>(`/admin/voters/${e(id)}`, { method: "PATCH", body: json(input) }),
 
   // Results

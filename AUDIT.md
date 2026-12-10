@@ -10,6 +10,7 @@ Started 10 December 2026. A finding is **Open** until a phase fixes it *and* a t
 | 0. Safety net | C1 | `git log`: baseline commit `65e6999` |
 | 2. Google sign-in | C2, H2, L4 | `api/google_test.go` (7 tests, 23 with subtests), Playwright sign-in messages test; all Go tests, 31 Playwright tests and lint pass |
 | 3. Voting engine | C4, C6 (votes), H1, M1, M2; H3 and M3 in part | `api/voting_test.go` (7 tests), lock-removal check, Playwright countdown test; all Go tests, 32 Playwright tests and lint pass |
+| 4. Database | C3 (query cost), H5, H11, M8, M10, M12 | `api/database_test.go` (4 tests), `api/perf_test.go` at 3M votes (numbers in `api/DATABASE.md`), Playwright admin voters test; all Go tests, 33 Playwright tests and lint pass |
 
 **Decisions taken:** keep Go + pgx (approved 10 December 2026). Still open: the admin permission table (M4) and whether judges are needed. For H1 the default described there is in place until you decide otherwise.
 
@@ -77,6 +78,13 @@ Severity: **CRITICAL** = can produce wrong results, lose votes, or take the plat
 - *Verify:*
   - A reconciliation test: counters equal `count(*)` from `votes` after concurrent voting.
   - A k6 test with N SSE clients showing database queries stay flat as N grows.
+- **Status: query cost fixed and verified; the streaming design is still outstanding (Phase 6).**
+  - Migration 008 adds `vote_counts` (per nominee, in 16 slots), kept by a trigger in the vote's own transaction, with `vote_counters_rebuild()` to recompute it from `votes`.
+  - Live results, admin results and winners read the counts. At 3M votes the results query went from 955 ms to 2.7 ms (measured through the API; table in `api/DATABASE.md`).
+  - At ~3 ms, the database is no longer what limits how many people can watch.
+  - Each SSE client still runs its own query every 5 s. One shared broadcaster, event IDs, bounded buffers and CDN caching come in Phase 6.
+  - Tests: `TestVoteCountersReconcile` compares the counts with a fresh count of the votes after 60 concurrent voters, duplicates, invalidations and a rebuild; `TestConcurrentVotes` checks the tally against the rows.
+  - That test caught a real bug before release: a trigger variable named like a column made every vote insert fail. It was fixed in the unreleased migration.
 
 **C4. Submitted votes can be deleted silently, by any admin.**
 - *Where:*
@@ -214,6 +222,10 @@ Severity: **CRITICAL** = can produce wrong results, lose votes, or take the plat
 - *Impact:* each admin dashboard refresh costs several full scans; at millions of votes that is seconds of database time per refresh. Not measured yet; the query shape is the same as C3.
 - *Fix:* read the counters from C3, keep an hourly rollup table, and use keyset pagination for voters.
 - *Verify:* `EXPLAIN ANALYZE` at 3M votes before and after, with the numbers recorded here.
+- **Status: Fixed and verified.**
+  - Stats read `vote_counts`, `vote_hourly` and `edition_voters`: 6,204 ms → 59 ms at 3M votes.
+  - The voter list uses `edition_voters` with a keyset cursor: first page 3,381 ms → 152 ms (see M12).
+  - Each vote costs about 0.2 ms more for the triggers (upper bound, measured) on a 9.4 ms vote.
 
 **H6. Production cookies are not marked Secure under Docker Compose.**
 - *Where:* `docker-compose.yml` sets `COOKIE_SECURE: ${COOKIE_SECURE:-false}`. That overrides the code's default, which is "Secure when `APP_ENV=production`".
@@ -263,6 +275,13 @@ Severity: **CRITICAL** = can produce wrong results, lose votes, or take the plat
   - `statement_timeout` and `idle_in_transaction_session_timeout` on the connection.
   - A pool-wait timeout that returns 503 with `Retry-After`.
 - *Verify:* a test with a tiny pool and a slow query: the API returns 503 quickly and does not hang.
+- **Status: Fixed and verified.**
+  - Pool size, `statement_timeout`, `lock_timeout` and `idle_in_transaction_session_timeout` are set on every connection (see the defaults in `api/DATABASE.md`).
+  - Each request has a 10 s deadline (streams, exports, uploads and bulk admin work excepted). Timeouts and pool exhaustion answer 503 `busy` with `Retry-After`.
+  - The server sets `ReadTimeout`, `IdleTimeout` and `MaxHeaderBytes`.
+  - Test: `TestOverloadAnswers503Quickly`:
+    - with the only connection taken, the API answers 503 in under 2 s;
+    - a vote blocked on a lock answers 503 `vote_not_recorded`, records nothing, and succeeds on retry with the same key.
 
 ### MEDIUM
 
@@ -339,6 +358,7 @@ Severity: **CRITICAL** = can produce wrong results, lose votes, or take the plat
 - *Where:* `migrate()` in `api/main.go` takes no lock.
 - *Fix:* take a `pg_advisory_lock` around the migration loop.
 - *Verify:* a test that starts two migrators concurrently.
+- **Status: Fixed and verified.** `migrate` holds a session advisory lock on one connection while it runs. Test: `TestMigrationsTakeTurns` (4 concurrent migrators).
 
 **M9. Missing error boundaries in the web app.**
 - *Where:* `web/app/` has `(public)/error.tsx` and `loading.tsx` only. There is no `global-error.tsx` and no error boundary for `/admin`.
@@ -351,10 +371,24 @@ Severity: **CRITICAL** = can produce wrong results, lose votes, or take the plat
 - *Impact:* fine for small tables, but slow for vote-derived lists.
 - *Fix:* keyset pagination for voters and votes; keep `page()` for small tables.
 - *Verify:* `EXPLAIN` at scale.
+- **Status: Fixed for the voter list** (keyset on `(last_vote_at, voter_id)`, see M12). The other lists are small tables and keep offset pagination.
 
 **M11. No CI, Go vulnerability scan or load-test tooling.**
 - *Fix:* a CI workflow running `go vet`, `go test`, `govulncheck`, `npm run lint`, `tsc`, Playwright and `npm audit`; k6 scripts in `loadtest/`.
 - *Verify:* a green CI run.
+
+**M12. The admin voters page downloaded every voter.** *Found in Phase 4.*
+- *Where:* `web/lib/admin/admin-api.ts` `list()`, used by `/admin/voters`.
+- *Impact:* the page fetched all pages of 100 to filter and search in the browser. At 2 million voters that is about 20,000 requests and hundreds of megabytes per visit, plus a full GROUP BY over all votes on every request.
+- *Fix:*
+  - `GET /admin/editions/{e}/voters` pages with a cursor, filters by status or flag, and searches by the start of an email (prefix index).
+  - Tab counts come with the first page.
+  - The CSV export streams from the server in batches of 5,000, is audited, and escapes spreadsheet formulas.
+  - The page shows "Show more voters".
+- **Status: Fixed and verified.**
+  - `TestVoterListPagesFiltersAndExports`: 3 pages with no duplicates, newest first, filter, search with literal `_`, a bad cursor, CSV rows, formula escaping, audit.
+  - Playwright "admin voters load page by page and search on the server" checks that one request loads one page.
+- Seen while writing that test: an unexpected API answer takes down the whole admin page ("This page couldn't load"). That is M9, Phase 8.
 
 ### LOW
 

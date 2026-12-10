@@ -64,6 +64,14 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, 404, "not_found", "Not found.")
 		return
 	}
+	// Overloaded rather than broken: the request deadline passed while waiting for a connection, or
+	// PostgreSQL stopped a statement or lock wait at its timeout. Ask the client to retry shortly.
+	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &pg) && (pg.Code == "57014" || pg.Code == "55P03")) {
+		log.Printf("%s %s: busy: %v", r.Method, r.URL.Path, err)
+		w.Header().Set("Retry-After", "5")
+		writeError(w, 503, "busy", "The service is busy. Please try again in a few seconds.")
+		return
+	}
 	log.Printf("%s %s: %v", r.Method, r.URL.Path, err)
 	writeError(w, 500, "server_error", "Something went wrong. Please try again.")
 }
@@ -246,8 +254,28 @@ func (a *App) middleware(next http.Handler) http.Handler {
 				return
 			}
 		}
+		if a.cfg.RequestTimeout > 0 && !longRunning(r) {
+			ctx, cancel := context.WithTimeout(r.Context(), a.cfg.RequestTimeout)
+			defer cancel()
+			r = r.WithContext(ctx)
+		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// longRunning requests have no request deadline: live streams, exports, uploads, and the Super Admin's
+// bulk vote operations (which raise their own statement timeout inside their transaction).
+func longRunning(r *http.Request) bool {
+	p := r.URL.Path
+	return strings.HasSuffix(p, "/stream") || strings.HasSuffix(p, "/export") || p == "/api/v1/admin/uploads" ||
+		strings.Contains(p, "/clear/") || strings.HasSuffix(p, "/invalidate-votes") ||
+		(r.Method == http.MethodDelete && strings.HasPrefix(p, "/api/v1/admin/editions/"))
+}
+
+// bulkTimeout lifts the statement timeout for one transaction that may touch millions of votes.
+func bulkTimeout(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `SET LOCAL statement_timeout = '10min'; SET LOCAL lock_timeout = '30s'`)
+	return err
 }
 
 // ---------- rate limiting (fixed window, in memory, per instance) ----------

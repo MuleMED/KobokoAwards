@@ -15,7 +15,8 @@ import (
 // The vote page open now, else the newest one.
 const defaultEditionSQL = `(SELECT id FROM editions ORDER BY (edition_state(voting_state, voting_opens_at_utc, voting_closes_at_utc) = 'open') DESC, created_at DESC LIMIT 1)`
 
-// tallySQL returns live counts for edition $1 as {edition_id, frozen, ..., items}.
+// tallySQL returns live counts for edition $1 as {edition_id, frozen, ..., items}. It reads the
+// vote_counts table (kept by a trigger on votes, migration 008), never the votes themselves.
 const tallySQL = `SELECT json_build_object(
 	'edition_id', e.id,
 	'frozen', edition_state(e.voting_state, e.voting_opens_at_utc, e.voting_closes_at_utc) = 'closed',
@@ -23,12 +24,13 @@ const tallySQL = `SELECT json_build_object(
 	'generated_at_utc', now(),
 	'items', coalesce((SELECT json_agg(t ORDER BY t.cat_order, t.nom_order) FROM (
 		SELECT c.id AS category_id, c.name AS category, n.id AS nominee_id, nominee_label(n.name, n.work_title) AS nominee,
-			n.withdrawn, count(v.id)::int AS votes,
-			CASE WHEN sum(count(v.id)) OVER (PARTITION BY c.id) > 0
-				THEN round(count(v.id) * 100.0 / sum(count(v.id)) OVER (PARTITION BY c.id), 2) ELSE 0 END::float8 AS percentage,
+			n.withdrawn, k.votes::int AS votes,
+			CASE WHEN sum(k.votes) OVER (PARTITION BY c.id) > 0
+				THEN round(k.votes * 100.0 / sum(k.votes) OVER (PARTITION BY c.id), 2) ELSE 0 END::float8 AS percentage,
 			c.display_order AS cat_order, n.display_order AS nom_order
-		FROM categories c JOIN nominees n ON n.category_id = c.id LEFT JOIN votes v ON v.nominee_id = n.id AND v.invalidated_at IS NULL
-		WHERE c.edition_id = e.id /*nominees*/ GROUP BY c.id, n.id) t), '[]'::json))
+		FROM categories c JOIN nominees n ON n.category_id = c.id
+		CROSS JOIN LATERAL (SELECT coalesce(sum(votes), 0) AS votes FROM vote_counts WHERE nominee_id = n.id) k
+		WHERE c.edition_id = e.id /*nominees*/) t), '[]'::json))
 FROM editions e WHERE e.id = $1`
 
 // publicTallySQL leaves out withdrawn nominees; the admin results (tallySQL) show them, marked.
@@ -86,8 +88,8 @@ func (a *App) publicRoutes(mux *http.ServeMux) {
 				SELECT json_agg(json_build_object('category_id', w.category_id, 'category', w.category, 'nominee_id', w.nominee_id, 'nominee', w.nominee, 'confirmed_at_utc', e.winners_published_at) ORDER BY w.cat_order)
 				FROM (SELECT DISTINCT ON (c.id) c.id AS category_id, c.name AS category, n.id AS nominee_id, nominee_label(n.name, n.work_title) AS nominee, c.display_order AS cat_order
 					FROM categories c JOIN nominees n ON n.category_id = c.id AND NOT n.withdrawn
-					LEFT JOIN votes v ON v.nominee_id = n.id AND v.invalidated_at IS NULL
-					WHERE c.edition_id = e.id GROUP BY c.id, n.id ORDER BY c.id, count(v.id) DESC, n.display_order) w), '[]'::json)) END
+					CROSS JOIN LATERAL (SELECT coalesce(sum(votes), 0) AS votes FROM vote_counts WHERE nominee_id = n.id) k
+					WHERE c.edition_id = e.id ORDER BY c.id, k.votes DESC, n.display_order) w), '[]'::json)) END
 			FROM editions e WHERE e.id = $1`, r.PathValue("e"))
 		if err != nil {
 			fail(w, r, err)

@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -35,6 +36,9 @@ type Config struct {
 	GoogleClientSecret string
 	GoogleIssuer       string // OpenID Connect issuer; always Google's outside tests
 	ClientIPHeader     string // header the edge proxy sets to the visitor's IP, e.g. CF-Connecting-IP
+	DBMaxConns         int32
+	StatementTimeout   string        // per SQL statement, e.g. 5s
+	RequestTimeout     time.Duration // per API request (live streams and exports excepted)
 	DevVoterLogin      bool // local only: sign in a test voter without Google
 	UploadDir          string
 	FilesBaseURL       string // URL prefix for uploaded files
@@ -52,6 +56,13 @@ func env(key, fallback string) string {
 }
 
 // loadDotEnv reads KEY=value lines from .env without overriding variables already set.
+func envInt(key string, fallback int) int {
+	if v, err := strconv.Atoi(env(key, "")); err == nil && v > 0 {
+		return v
+	}
+	return fallback
+}
+
 func loadDotEnv(path string) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -88,6 +99,9 @@ func loadConfig() Config {
 		GoogleClientSecret: env("GOOGLE_CLIENT_SECRET", ""),
 		GoogleIssuer:       googleIssuer,
 		ClientIPHeader:     env("CLIENT_IP_HEADER", ""),
+		DBMaxConns:         int32(envInt("DB_MAX_CONNS", 20)),
+		StatementTimeout:   env("DB_STATEMENT_TIMEOUT", "5s"),
+		RequestTimeout:     time.Duration(envInt("REQUEST_TIMEOUT_SECONDS", 10)) * time.Second,
 		DevVoterLogin:      !production && env("DEV_VOTER_LOGIN", "false") == "true",
 		UploadDir:          env("UPLOAD_DIR", "./uploads"),
 		FilesBaseURL:       strings.TrimRight(env("FILES_BASE_URL", "/api/v1/files"), "/"),
@@ -116,7 +130,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("database: %v", err)
 	}
-	poolCfg.ConnConfig.RuntimeParams["timezone"] = "UTC" // JSON timestamps come out in UTC
+	configurePool(poolCfg, cfg)
 	db, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
 		log.Fatalf("database: %v", err)
@@ -138,7 +152,13 @@ func main() {
 	app.resumeUploads(ctx)
 	go app.cleanupLoop(ctx)
 
-	server := &http.Server{Addr: cfg.Addr, Handler: app.routes(), ReadHeaderTimeout: 10 * time.Second}
+	server := &http.Server{Addr: cfg.Addr, Handler: app.routes(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       2 * time.Minute, // a 15 MB photo over a slow mobile link
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    64 << 10,
+		// No WriteTimeout: live results are a long-lived stream. Each request has its own deadline instead.
+	}
 	go func() {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -154,8 +174,40 @@ func main() {
 	}
 }
 
-// migrate applies migrations/*.sql in name order, once each.
-func migrate(ctx context.Context, db *pgxpool.Pool) error {
+// configurePool sets the pool size and the database-side limits on every connection: a statement that
+// runs too long, a lock waited on too long, or a transaction left open is stopped by PostgreSQL itself,
+// so one slow request cannot hold a connection for ever.
+func configurePool(p *pgxpool.Config, cfg Config) {
+	p.ConnConfig.RuntimeParams["timezone"] = "UTC" // JSON timestamps come out in UTC
+	if cfg.StatementTimeout != "" {
+		p.ConnConfig.RuntimeParams["statement_timeout"] = cfg.StatementTimeout
+		p.ConnConfig.RuntimeParams["lock_timeout"] = cfg.StatementTimeout
+	}
+	p.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = "15s"
+	if cfg.DBMaxConns > 0 {
+		p.MaxConns = cfg.DBMaxConns
+	}
+	p.MinConns = 2
+	p.MaxConnIdleTime = 5 * time.Minute
+	p.HealthCheckPeriod = 30 * time.Second
+}
+
+// migrate applies migrations/*.sql in name order, once each. A session advisory lock makes API instances
+// that start together take turns, so a migration never runs twice. Migrations have no statement timeout.
+func migrate(ctx context.Context, pool *pgxpool.Pool) error {
+	db, err := pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer db.Release()
+	if _, err := db.Exec(ctx, `SELECT pg_advisory_lock(7352001)`); err != nil {
+		return err
+	}
+	defer db.Exec(context.Background(), `SELECT pg_advisory_unlock(7352001)`)
+	if _, err := db.Exec(ctx, `SET statement_timeout = 0`); err != nil {
+		return err
+	}
+	defer db.Exec(context.Background(), `RESET statement_timeout`)
 	if _, err := db.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`); err != nil {
 		return err
 	}

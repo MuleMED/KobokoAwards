@@ -47,6 +47,8 @@ export type NomineeInput = Pick<Nominee, "name" | "work_title" | "bio" | "image_
 export type Stats = { total_votes: number; voters: number; categories: number; nominees: number; votes_by_hour: { hour_utc: string; votes: number }[]; generated_at_utc: string };
 
 export type Voter = { id: string; email: string; votes: number; first_vote_at_utc: string | null; last_vote_at_utc: string | null; status: "active" | "blocked"; flagged: boolean };
+export type VoterFilter = "all" | "active" | "flagged" | "blocked";
+export type VoterPage = { items: Voter[]; next_cursor: string | null; counts?: Record<VoterFilter, number> };
 
 export type ResultItem = { category_id: string; category: string; nominee_id: string; nominee: string; votes: number; percentage: number };
 export type Results = { edition_id: string; frozen: boolean; generated_at_utc: string; items: ResultItem[] };

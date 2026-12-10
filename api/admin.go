@@ -399,6 +399,10 @@ func (a *App) adminRoutes(mux *http.ServeMux) {
 			return
 		}
 		defer tx.Rollback(r.Context())
+		if err := bulkTimeout(r.Context(), tx); err != nil {
+			fail(w, r, err)
+			return
+		}
 		if everything {
 			if _, err := tx.Exec(r.Context(), `DELETE FROM sponsors WHERE edition_id = $1`, e); err != nil {
 				fail(w, r, err)
@@ -486,6 +490,10 @@ func (a *App) adminRoutes(mux *http.ServeMux) {
 			return
 		}
 		defer tx.Rollback(r.Context())
+		if err := bulkTimeout(r.Context(), tx); err != nil {
+			fail(w, r, err)
+			return
+		}
 		tag, err := tx.Exec(r.Context(), sql, args...)
 		if hasVotes(w, err, "This vote page") {
 			return
@@ -540,13 +548,14 @@ func (a *App) adminRoutes(mux *http.ServeMux) {
 		a.respondRow(w, r, 200, `SELECT `+editionCols+` FROM editions WHERE id = $1`, e)
 	})
 	h("GET /api/v1/admin/editions/{e}/stats", func(w http.ResponseWriter, r *http.Request, me adminUser) {
-		out, err := a.one(r.Context(), `WITH v AS (SELECT v.* FROM votes v JOIN categories c ON c.id = v.category_id WHERE c.edition_id = $1 AND v.invalidated_at IS NULL)
-			SELECT json_build_object(
-				'total_votes', (SELECT count(*) FROM v), 'voters', (SELECT count(DISTINCT voter_id) FROM v),
+		out, err := a.one(r.Context(), `SELECT json_build_object(
+				'total_votes', (SELECT coalesce(sum(k.votes), 0) FROM vote_counts k JOIN nominees n ON n.id = k.nominee_id JOIN categories c ON c.id = n.category_id WHERE c.edition_id = e.id),
+				'voters', (SELECT count(*) FROM edition_voters WHERE edition_id = e.id AND votes > 0),
 				'categories', (SELECT count(*) FROM categories WHERE edition_id = e.id),
 				'nominees', (SELECT count(*) FROM nominees n JOIN categories c ON c.id = n.category_id WHERE c.edition_id = e.id),
 				'generated_at_utc', now(),
-				'votes_by_hour', (SELECT json_agg(json_build_object('hour_utc', h, 'votes', (SELECT count(*) FROM v WHERE cast_at >= h AND cast_at < h + interval '1 hour')) ORDER BY h)
+				'votes_by_hour', (SELECT json_agg(json_build_object('hour_utc', h, 'votes',
+						(SELECT coalesce(sum(votes), 0) FROM vote_hourly WHERE edition_id = e.id AND hour = h)) ORDER BY h)
 					FROM generate_series(date_trunc('hour', now()) - interval '14 hours', date_trunc('hour', now()), interval '1 hour') h))
 			FROM editions e WHERE e.id = $1`, r.PathValue("e"))
 		if err != nil {
@@ -687,11 +696,8 @@ func (a *App) adminRoutes(mux *http.ServeMux) {
 	})
 
 	// ----- voters -----
-	h("GET /api/v1/admin/editions/{e}/voters", func(w http.ResponseWriter, r *http.Request, me adminUser) {
-		a.page(w, r, `SELECT vr.id, vr.email, count(v.id)::int AS votes, min(v.cast_at) AS first_vote_at_utc, max(v.cast_at) AS last_vote_at_utc, vr.status, vr.flagged
-			FROM voters vr JOIN votes v ON v.voter_id = vr.id JOIN categories c ON c.id = v.category_id
-			WHERE c.edition_id = $1 GROUP BY vr.id ORDER BY max(v.cast_at) DESC`, r.PathValue("e"))
-	})
+	h("GET /api/v1/admin/editions/{e}/voters", a.listVoters)
+	h("GET /api/v1/admin/editions/{e}/voters/export", a.exportVoters)
 	h("PATCH /api/v1/admin/voters/{id}", func(w http.ResponseWriter, r *http.Request, me adminUser) {
 		body, _ := readJSON(r)
 		id := r.PathValue("id")
@@ -732,6 +738,10 @@ func (a *App) adminRoutes(mux *http.ServeMux) {
 			return
 		}
 		defer tx.Rollback(r.Context())
+		if err := bulkTimeout(r.Context(), tx); err != nil {
+			fail(w, r, err)
+			return
+		}
 		tag, err := tx.Exec(r.Context(), `UPDATE votes v SET invalidated_at = now(), invalidated_by = $2, invalidation_reason = $3
 			FROM categories c WHERE v.category_id = c.id AND v.voter_id = $1 AND v.invalidated_at IS NULL
 			AND ($4::uuid IS NULL OR c.edition_id = $4::uuid)`, id, me.ID, reason, nullable(edition))
